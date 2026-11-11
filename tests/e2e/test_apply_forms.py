@@ -140,5 +140,38 @@ def test_factual_answers_are_never_guessed():
 
 
 def test_company_career_pages_open_the_greenhouse_form():
-    assert apex_apply.form_url('https://www.samsara.com/company/careers/roles/8024110?gh_jid=8024110') == \
-        'https://job-boards.greenhouse.io/embed/job_app?token=8024110'
+    # The embed needs the board's name ("for="): a token alone opens nothing. The careers page is
+    # opened as it is; when it shows no Greenhouse frame the board is found by asking Greenhouse.
+    url = 'https://www.samsara.com/company/careers/roles/8024110?gh_jid=8024110'
+    assert apex_apply.form_url(url) == url
+    asked = []
+    probe = lambda slug, jid: asked.append((slug, jid)) or slug == 'samsara'
+    assert apex_apply.greenhouse_embed(url, 'Samsara Inc.', probe) == \
+        'https://job-boards.greenhouse.io/embed/job_app?for=samsara&token=8024110'
+    assert asked == [('samsara', '8024110')]
+    pin = 'https://www.pinterestcareers.com/jobs/?gh_jid=7697137'
+    assert apex_apply.greenhouse_embed(pin, 'Pinterest', lambda s, j: s == 'pinterest').endswith('for=pinterest&token=7697137')
+    assert apex_apply.greenhouse_embed(pin, 'Pinterest', lambda s, j: False) == '', 'no board has it: no guess'
+    assert apex_apply.greenhouse_embed('https://acme.example/jobs/1', 'Acme', lambda s, j: True) == ''
+
+
+def test_answers_given_once_and_questions_that_only_sound_alike():
+    hear = {'label': 'Have you built with Temporal? If so, would love to hear about it', 'kind': 'text', 'options': [], 'required': True}
+    assert apex_apply.decide(hear, {}, CONTACT) is None, '"love to hear about it" is not "how did you hear about us"'
+    src = {'label': 'How did you hear about Temporal?', 'kind': 'text', 'options': [], 'required': True}
+    assert apex_apply.decide(src, {}, CONTACT) == 'Job board'
+    custom = {'custom': {'how many years of experience do you have as a software engineer': '6',
+                         'interview recording consent': 'Opt out of recording'}}
+    yrs = {'label': 'How many years of experience do you have as a software engineer? *', 'kind': 'text', 'options': [], 'required': True}
+    assert apex_apply.decide(yrs, {}, CONTACT) is None
+    assert apex_apply.decide(yrs, custom, CONTACT) == '6'
+    near = dict(yrs, label='How many years of experience do you have as a Software Engineer?')
+    assert apex_apply.decide(near, custom, CONTACT) == '6'
+    other = dict(yrs, label='How many years of experience do you have managing people?')
+    assert apex_apply.decide(other, custom, CONTACT) is None, 'a different question is not answered from a similar one'
+    rec = {'label': 'Interview Recording Consent', 'kind': 'radio', 'required': True,
+           'options': ['Yes, I consent to be recorded', 'Opt out of recording']}
+    assert apex_apply.decide(rec, {}, CONTACT) is None, 'being recorded is the person\'s call'
+    assert apex_apply.decide(rec, custom, CONTACT) == 'Opt out of recording'
+    yn = {'label': 'Will you require company sponsorship now or in the future?', 'kind': 'buttons', 'options': ['Yes', 'No'], 'required': True}
+    assert apex_apply.decide(yn, {'sponsorship': 'No'}, CONTACT) == 'No'

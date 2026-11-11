@@ -706,7 +706,7 @@ def save_profile(data, *, owner=''):
            'auto_prepare': _int(data.get('auto_prepare'), 'prepared automatically', 0, 20, 5),
            'active': 1 if data.get('active', True) not in (False, 0, '0', 'false') else 0,
            'auto_submit': 1 if data.get('auto_submit') not in (None, False, 0, '0', 'false', '') else 0,
-           'answers': json.dumps(_answers(data.get('answers')), ensure_ascii=False),
+           'answers': None,                               # set below: the saved custom answers are kept
            'followups': data.get('followups') if data.get('followups') in FOLLOWUP_MODES else 'draft',
            'digest_email': _text(data.get('digest_email'), 'digest email', 200),
            'skip_ghosts': 1 if data.get('skip_ghosts', True) not in (False, 0, '0', 'false') else 0,
@@ -718,7 +718,14 @@ def save_profile(data, *, owner=''):
     now = _now()
     with _db(immediate=True) as conn:
         pid = str(data.get('id') or '')
-        row = conn.execute('SELECT id FROM profiles WHERE id = ? AND owner = ?', (pid, owner)).fetchone() if pid else None
+        row = conn.execute('SELECT id, answers FROM profiles WHERE id = ? AND owner = ?', (pid, owner)).fetchone() if pid else None
+        given = data.get('answers') if isinstance(data.get('answers'), dict) else {}
+        if row and 'custom' not in given:
+            try:
+                given = dict(given, custom=(json.loads(row['answers'] or '{}') or {}).get('custom') or {})
+            except ValueError:
+                pass
+        rec['answers'] = json.dumps(_answers(given), ensure_ascii=False)
         vals = (rec['name'], rec['base_resume'], rec['targets'], rec['location'], rec['remote_ok'],
                 rec['daily_limit'], rec['min_fit'], rec['auto_prepare'], rec['active'], rec['auto_submit'], rec['answers'],
                 rec['followups'], rec['digest_email'], rec['skip_ghosts'], rec['review_first'], rec['min_fit_submit'],
@@ -984,10 +991,53 @@ ANSWER_KEYS = ('authorized', 'sponsorship', 'relocate', 'salary', 'start', 'hear
                'veteran', 'disability', 'orientation', 'transgender', 'us_person', 'clearance', 'gov_employee')
 
 
+MAX_CUSTOM_ANSWERS = 300
+
+
 def _answers(v):
-    """The profile's application answers: known keys only, short strings."""
+    """The profile's application answers: known keys only, short strings; plus `custom`, the
+    person's own answers to questions forms asked ({normalised question: answer})."""
     v = v if isinstance(v, dict) else {}
-    return {k: _text(v.get(k), k, 200) for k in ANSWER_KEYS if str(v.get(k) or '').strip()}
+    out = {k: _text(v.get(k), k, 200) for k in ANSWER_KEYS if str(v.get(k) or '').strip()}
+    custom = v.get('custom') if isinstance(v.get('custom'), dict) else {}
+    custom = {str(q)[:300]: str(a).strip()[:1000] for q, a in list(custom.items())[:MAX_CUSTOM_ANSWERS]
+              if str(q).strip() and str(a or '').strip()}
+    if custom:
+        out['custom'] = custom
+    return out
+
+
+def set_profile_answers(pid, answers, *, owner=''):
+    """Replace a profile's application answers (the profile's other settings stay as they are)."""
+    with _db(immediate=True) as conn:
+        cur = conn.execute('UPDATE profiles SET answers = ?, updated_at = ? WHERE id = ? AND owner = ?',
+                           (json.dumps(_answers(answers), ensure_ascii=False), _now(), pid, owner))
+        if not cur.rowcount:
+            raise StoreError('profile not found')
+    return get_profile(pid, owner=owner)
+
+
+def backup(dest_dir, keep=7):
+    """A consistent copy of the database in dest_dir (apex-YYYY-MM-DD.db), keeping the newest
+    `keep`. Returns the copy's path. Safe while the server is writing (SQLite's backup API)."""
+    os.makedirs(dest_dir, exist_ok=True)
+    path = os.path.join(dest_dir, f'apex-{_today()}.db')
+    src = sqlite3.connect(db_path())
+    try:
+        dst = sqlite3.connect(path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    old = sorted(f for f in os.listdir(dest_dir) if re.fullmatch(r'apex-\d{4}-\d{2}-\d{2}\.db', f))
+    for f in old[:-keep]:
+        try:
+            os.remove(os.path.join(dest_dir, f))
+        except OSError:
+            pass
+    return path
 
 
 def submitted_today(pid, day, *, owner=''):

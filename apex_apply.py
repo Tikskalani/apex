@@ -80,10 +80,69 @@ def form_url(url):
         return base + '/apply'
     if b == 'ashby' and not base.endswith('/application'):
         return base + '/application'
-    m = re.search(r'[?&]gh_jid=(\d+)', url or '')
-    if b == 'greenhouse' and m and 'greenhouse.io' not in (url or '').lower():
-        return f'https://job-boards.greenhouse.io/embed/job_app?token={m.group(1)}'
     return url
+
+
+def _gh_probe(slug, jid):
+    """True when Greenhouse has job `jid` on the board named `slug` (its public API)."""
+    from urllib.request import Request, urlopen
+    try:
+        req = Request(f'https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{jid}', headers={'Accept': 'application/json'})
+        with urlopen(req, timeout=6) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _gh_board(slug):
+    """True when Greenhouse has a job board named `slug`."""
+    from urllib.request import Request, urlopen
+    try:
+        with urlopen(Request(f'https://boards-api.greenhouse.io/v1/boards/{slug}', headers={'Accept': 'application/json'}), timeout=6) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _gh_names(url, company):
+    """Board names a company is likely to use on Greenhouse: its site's name, its own name."""
+    host = host_of(url).split('.')
+    label = host[-2] if len(host) >= 2 else (host[0] if host else '')
+    squash = lambda s: re.sub(r'[^a-z0-9]', '', (s or '').lower())
+    names = [label, re.sub(r'(?:careers?|jobs?|hiring|talent)$', '', label), squash(company),
+             squash(re.sub(r'\b(?:inc|llc|ltd|corp|corporation|company|co|labs?|technologies|ai)\b\.?', '', company or '', flags=re.I)),
+             squash(company) + 'inc', (company or '').lower().strip().replace(' ', '-')]
+    return list(dict.fromkeys(n for n in names if n and len(n) > 1))
+
+
+def greenhouse_gone(url, company='', probe=None, board_exists=None):
+    """Why a Greenhouse job behind a careers page (…?gh_jid=123) can no longer be applied to:
+    the company's board exists and no longer has that job. '' when it still has it, or when the
+    board cannot be told (then nothing is concluded)."""
+    m = re.search(r'[?&]gh_jid=(\d+)', url or '')
+    if not m:
+        return ''
+    probe, board_exists = probe or _gh_probe, board_exists or _gh_board
+    names = _gh_names(url, company)
+    if any(probe(s, m.group(1)) for s in names):
+        return ''
+    board = next((s for s in names if board_exists(s)), '')
+    return f'the posting is closed (Greenhouse no longer lists job {m.group(1)} on the {board} board)' if board else ''
+
+
+def greenhouse_embed(url, company='', probe=None):
+    """The application form of a Greenhouse job shown inside a company's careers page
+    (…?gh_jid=123): https://job-boards.greenhouse.io/embed/job_app?for=<board>&token=123.
+    The board's name is not in the link, so the likely ones (the site's name, the company's)
+    are checked against Greenhouse; '' when none of them has the job."""
+    m = re.search(r'[?&]gh_jid=(\d+)', url or '')
+    if not m:
+        return ''
+    probe = probe or _gh_probe
+    for slug in _gh_names(url, company):
+        if probe(slug, m.group(1)):
+            return f'https://job-boards.greenhouse.io/embed/job_app?for={slug}&token={m.group(1)}'
+    return ''
 
 
 def split_name(full):
@@ -233,12 +292,16 @@ _EXTRACT = r"""() => {
     }
     return clean(e.placeholder || e.name || e.id);
   };
+  // Ashby marks a required question with a class on its title, not on the input.
+  const reqBox = e => { const box = e.closest('[class*="fieldEntry"], [class*="field-entry"], fieldset[class*="ashby"]');
+    return !!(box && box.querySelector('label[class*="required"], legend[class*="required"]')); };
   document.querySelectorAll('[data-apex-q]').forEach(e => { delete e.dataset.apexQ; delete e.dataset.apexOpt; });
   const out = [], groups = {}, seen = new Map();
   let n = 0;
   for (const e of document.querySelectorAll('input, textarea, select, [role="combobox"], button[aria-haspopup="listbox"]')) {
     if (['hidden', 'submit', 'image', 'reset', 'search'].includes(e.type) && e.tagName !== 'BUTTON' || !vis(e)) continue;
     if (/beecatcher|honeypot/i.test(e.getAttribute('data-automation-id') || '')) continue;       // bot trap: never touch
+    if (e.closest('[class*="yesno"]')) continue;        // the hidden twin of a Yes/No button pair (read below)
     const kind = e.tagName === 'SELECT' ? 'select' : e.tagName === 'BUTTON' ? 'listbox'
                : e.getAttribute('role') === 'combobox' ? 'combobox' : e.tagName === 'TEXTAREA' ? 'textarea' : (e.type || 'text');
     if (kind === 'radio' || kind === 'checkbox') {
@@ -263,7 +326,7 @@ _EXTRACT = r"""() => {
           if (!q) { const prev = (e.closest('[class*="field"], [class*="question"], div') || e).previousElementSibling;
                     if (prev && !prev.querySelector('input, select, textarea')) q = clean(prev.innerText); }
         }
-        g = groups[key] = { i: n++, kind, label: q || labelOf(e), required: !!e.required, value: '', options: [] };
+        g = groups[key] = { i: n++, kind, label: q || labelOf(e), required: !!e.required || reqBox(e), value: '', options: [] };
         out.push(g);
       }
       e.dataset.apexQ = g.i; e.dataset.apexOpt = g.options.length;
@@ -285,8 +348,21 @@ _EXTRACT = r"""() => {
       value = shown ? clean(shown.innerText) : value;
     }
     e.dataset.apexQ = n;
-    out.push({ i: n++, kind, label, value, required: e.required || e.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label),
+    out.push({ i: n++, kind, label, value, required: e.required || e.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label) || reqBox(e),
                options: kind === 'select' ? [...e.options].map(o => clean(o.text)).filter(t => t && !/^(select|choose|--)/i.test(t)) : [] });
+  }
+  // A question answered with a pair of buttons (Ashby's Yes / No): the buttons are its options.
+  for (const box of document.querySelectorAll('[class*="yesno"]')) {
+    const btns = [...box.querySelectorAll('button')].filter(vis);
+    if (btns.length < 2) continue;
+    const entry = box.closest('[class*="fieldEntry"], [class*="field-entry"]') || box.parentElement;
+    const l = entry && entry.querySelector('label, legend');
+    const label = l ? clean(l.innerText) : '';
+    if (!label) continue;
+    const g = { i: n++, kind: 'buttons', label, required: reqBox(box), value: '', options: [] };
+    btns.forEach((b, k) => { b.dataset.apexQ = g.i; b.dataset.apexOpt = k; g.options.push(clean(b.innerText));
+      if (b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true') g.value = clean(b.innerText); });
+    out.push(g);
   }
   for (const g of out) if (/\*\s*$/.test(g.label)) g.required = true;
   return out;
@@ -311,14 +387,15 @@ _RULES = [
     (r'u\.?s\.? person|u\.?s\.? citizen|citizenship|permanent resident|green card', 'us_person'),
     (r'employed by the u\.?s\.? government|government (?:officer|employee)|federal (?:employee|service)|government service', 'gov_employee'),
     (r'which job board|name of (?:the )?job board|job board name|which (?:site|website|source)', 'source_name'),
-    (r'hear about|how did you (?:find|learn|hear)|where did you (?:find|see|hear)|referral source|^source', 'hear'),
+    (r'(?:how|where) did you (?:first )?(?:find|learn|hear|see|come across|discover)|how (?:you )?heard about'
+     r'|^\W*hear about (?:us|this)|referral source|^source', 'hear'),
     (r'salary|compensation|pay (?:expectation|requirement)|desired pay|expected pay', 'salary'),
     (r'start date|when can you start|available to start|notice period|earliest', 'start'),
     (r'preferred (?:first )?name|name you.?d prefer|prefer(?:red)? to be called', 'preferred_name'),
     (r'^today.?s date|^date\b|^signature date|^date signed', 'today'), (r'^month$', 'month'), (r'^day$', 'day'), (r'^year$', 'year'),
     (r'phone device type|phone type|device type', 'phone_type'), (r'country phone code|^country code', 'phone_code'),
     (r'country', 'country'), (r'zip|postal', 'zip'), (r'address line 2|apt|suite', 'skip'), (r'street|address', 'address'),
-    (r'\bstate\b|province|county', 'state'), (r'\bcity\b|location|where are you (?:located|based)', 'city'),
+    (r'\bstate\b|province|county', 'state'), (r'\bcity\b|location|where are you (?:currently |presently |now )?(?:located|based|living)|where do you (?:currently )?live', 'city'),
     (r'extension|^ext\b', 'skip'),
     (r'^(?:mobile |cell |phone|telephone)', 'phone'), (r'^e ?mail|^verify your e ?mail', 'email'),
     (r'^(?:verify your |legal )?first name|^given name', 'first_name'),
@@ -371,6 +448,26 @@ _STATE_ABBR = {'alabama': 'AL', 'alaska': 'AK', 'arizona': 'AZ', 'arkansas': 'AR
                'wisconsin': 'WI', 'wyoming': 'WY', 'district of columbia': 'DC'}
 
 
+def custom_answer(label, custom):
+    """The person's own answer to this question, given once in APEX: the same question
+    (ignoring case and punctuation), or one worded almost the same (4 in 5 words shared)."""
+    if not custom:
+        return None
+    want = _norm(label)
+    if want in custom:
+        return custom[want]
+    words = set(want.split())
+    if len(words) < 4:
+        return None
+    best, score = None, 0.0
+    for k, v in custom.items():
+        kw = set(k.split())
+        s = len(words & kw) / max(1, len(words | kw))
+        if s > score:
+            best, score = v, s
+    return best if score >= 0.8 else None
+
+
 def decide(q, answers, contact, ask=None):
     """The answer to one question: a string (or, for a checkbox group, a list of options), or
     None when it cannot be answered from what the candidate gave. Free text and unmatched
@@ -384,9 +481,17 @@ def decide(q, answers, contact, ask=None):
             key = 'gov_employee'
         elif re.search(r'security clearance', joined, re.I):
             key = 'clearance'
-    a = {**DEFAULT_ANSWERS, **{k: v for k, v in (answers or {}).items() if v not in (None, '')}}
+    a = {**DEFAULT_ANSWERS, **{k: v for k, v in (answers or {}).items() if v not in (None, '') and k != 'custom'}}
     city = a['city'] or (contact.get('location') or '').split(',')[0].strip()
-    choice = kind in ('select', 'radio', 'combobox', 'checkbox', 'listbox')
+    choice = kind in ('select', 'radio', 'combobox', 'checkbox', 'listbox', 'buttons')
+    mine = custom_answer(label, (answers or {}).get('custom'))
+    if mine:                                           # the person answered this very question: that is the answer
+        if options:
+            hit = pick(options, mine)
+            return ([hit] if kind == 'checkbox' else hit) if hit else None
+        return None if choice and kind not in ('combobox', 'listbox') else mine
+    if key == 'consent' and re.search(r'record', label, re.I):
+        key = None                                     # being recorded is the person's call, not a box to tick
     if key == 'skip':
         return None
     if key == 'consent':
@@ -459,6 +564,8 @@ def decide(q, answers, contact, ask=None):
         val = a.get(key)
         if key == 'salary' and not val and kind in ('text', 'textarea'):
             val = 'Open to a competitive offer for the role and location'
+        if key == 'salary' and val and kind == 'number':         # "$140,000" into a numbers-only box
+            val = re.sub(r'[^0-9]', '', str(val).split('-')[0].split('.')[0])
         if not val:
             return None
         if options:
@@ -520,6 +627,12 @@ def _set(scope, q, value):
     page = _page_of(scope)
     sel = f'[data-apex-q="{q["i"]}"]'
     kind = q['kind']
+    if kind == 'buttons':                              # a Yes / No pair of buttons
+        if value not in q['options']:
+            return False
+        scope.locator(f'{sel}[data-apex-opt="{q["options"].index(value)}"]').first.click(timeout=4000)
+        page.wait_for_timeout(200)
+        return True
     if kind in ('radio', 'checkbox'):
         vals = value if isinstance(value, list) else [value]
         ok = False
@@ -566,6 +679,11 @@ def _set(scope, q, value):
         except Exception:
             el.type(str(value)[:60], delay=20)
         texts = _visible_options(scope, el=el)
+        for _ in range(4):                               # a list fetched as you type (Greenhouse's city box) arrives late
+            if texts:
+                break
+            page.wait_for_timeout(600)
+            texts = _visible_options(scope, el=el)
         hit = pick(texts, value) if texts else None
         if hit is None and texts and len(str(value)) > 3:    # the typed text narrowed the list: a shorter prefix may show it
             el.fill(str(value)[:4], timeout=3000)
@@ -616,6 +734,11 @@ def answer_questions(scope, answers, contact, ask=None, log=None, passes=3, reco
         if not progress:
             break
     left = [q for q in scope.evaluate(_EXTRACT) if q['required'] and not q['value']]
+    if record is not None and left:                   # under '?': {question: its options}; the server takes it out
+        asked = record.setdefault('?', {})
+        for q in left:
+            opts = q.get('options') or (_combobox_options(scope, q) if q['kind'] in ('combobox', 'listbox') else [])
+            asked[q['label'][:120]] = {'kind': q['kind'], 'options': [str(o)[:120] for o in opts[:40]]}
     return [q['label'][:120] for q in left]
 
 
@@ -712,10 +835,24 @@ def _submit_button(scope):
         return None
 
 
+_CODE_INPUTS = ('input[id^="security-input"], input[id*="security_code" i], input[name*="security_code" i], '
+                'input[id*="security-code" i], input[aria-label*="security code" i], input[aria-label*="verification code" i]')
+
+
+def _code_boxes(scope):
+    """The visible boxes of an emailed security code (Greenhouse asks for one after Submit)."""
+    try:
+        loc = scope.locator(_CODE_INPUTS)
+        return [loc.nth(i) for i in range(min(loc.count(), 12)) if loc.nth(i).is_visible()]
+    except Exception:
+        return []
+
+
 def submit(scope, shot_path='', wait=25, button=None):
     """Press Submit and confirm the site accepted it. Returns (status, detail): 'submitted'
     (detail: the confirmation text), 'captcha' (a bot check is showing: left for the person),
-    'invalid' (the site flagged fields: their messages) or 'unconfirmed'."""
+    'invalid' (the site flagged fields: their messages), 'code' (the site emailed a security code
+    it wants before it accepts the application: enter_code finishes it) or 'unconfirmed'."""
     page = _page_of(scope)
     btn = button
     if btn is None:
@@ -742,6 +879,8 @@ def submit(scope, shot_path='', wait=25, button=None):
             return 'submitted', (body[max(0, m.start() - 40):m.end() + 120] if m else page.url).strip()
         if _captcha(page):
             return 'captcha', 'a bot check (CAPTCHA) is showing'
+        if _code_boxes(scope):
+            return 'code', 'the site emailed you a security code; the application is sent once it is entered'
     errs = _errors(scope)
     return ('invalid', '; '.join(errs)) if errs else ('unconfirmed', 'no confirmation appeared after Submit')
 
@@ -826,16 +965,49 @@ def _step_label(scope):
         return _page_of(scope).url
 
 
+_CLOSED = re.compile(r"no longer (?:accepting|available|open|active|posted)|(?:position|role|job|posting|requisition) (?:has been|is|was) "
+                     r"(?:filled|closed|removed|taken down)|(?:job|posting|position) (?:has )?(?:expired|closed)|"
+                     r"(?:job|page|posting) (?:you(?:'re| are) looking for )?(?:is not|isn't|was not|cannot be|can't be|could not be) (?:available|found)|"
+                     r"this job is closed|applications? (?:are|is) (?:now )?closed", re.I)
+
+
+def closed_posting(page):
+    """Why this posting can no longer be applied to ('' when it still can): the board sent us
+    back to its job list with an error, or the page says the job is closed."""
+    u = (page.url or '').lower()
+    if 'greenhouse.io' in u and 'error=true' in u:
+        return 'the posting is closed (the board no longer lists it)'
+    try:
+        if page.locator(_INPUTS).count() > 6:            # a real form is showing: its text is not a closure notice
+            return ''
+        m = _CLOSED.search(page.inner_text('body', timeout=3000)[:6000])
+    except Exception:
+        return ''
+    return f'the posting is closed ("{m.group(0)[:60]}")' if m else ''
+
+
 def fill_form(page, url, pdf_path, letter, contact, answers=None, ask=None, do_submit=False, shot_path='',
               logins=None, on_login=None, website='', title=''):
     """Go to the application form, fill it and answer its questions; with do_submit, submit it.
     Returns {filled: [fields], missing: [required questions left], status, detail}. status is
     'filled' (not submitted), 'submitted', 'captcha', 'invalid', 'unconfirmed' or 'needs_you'
-    (required questions APEX could not answer; nothing was submitted)."""
+    (required questions APEX could not answer; nothing was submitted), or 'closed' (the posting
+    is gone: nothing to apply to)."""
     log, record = [], {}
     if board(url) == 'workday':
         return workday_flow(page, url, pdf_path, letter, contact, answers, ask, do_submit, shot_path, logins or {}, on_login, log, record)
-    page = reach_form(page, url)
+    page = reach_form(page, url, company=contact.get('employer') or '')
+    gone = closed_posting(page)
+    if not gone and 'gh_jid=' in (url or '').lower() and 'greenhouse.io' not in host_of(page.url) \
+            and not any('greenhouse.io' in (f.url or '') and 'job_app' in (f.url or '') for f in page.frames):
+        gone = greenhouse_gone(url, contact.get('employer') or '')    # the careers page shows no form: is the job still listed?
+    if gone:
+        r = {'filled': [], 'missing': [], 'status': 'closed', 'detail': gone, 'record': {}, 'url': page.url}
+        try:
+            page.close()
+        except Exception:
+            pass
+        return r
     wall = sign_in_wall(page)
     if wall and is_aggregator(page.url) and website:
         found = find_on_careers_site(page, website, title)
@@ -972,15 +1144,26 @@ def _settle(page):
     dismiss_banners(page)
 
 
-def reach_form(page, url, hops=3):
+def reach_form(page, url, hops=3, company=''):
     """Open the posting and get to its application form: Greenhouse forms embedded in a careers
     page are opened directly; a job board's or aggregator's "Apply" button is followed (also into
     a new tab) until a page with a form, or a known applicant tracking system, is reached.
     Returns the page holding the form (which may be a new tab)."""
     page.goto(form_url(url), wait_until='domcontentloaded', timeout=45000)
     _settle(page)
+    gh_frame = lambda: next((f.url for f in page.frames if 'greenhouse.io' in (f.url or '') and 'job_app' in (f.url or '')), '')
+    if 'gh_jid=' in (url or '').lower() and 'greenhouse.io' not in host_of(page.url):
+        for _ in range(6):                               # the careers page loads its Greenhouse form late
+            if gh_frame():
+                break
+            page.wait_for_timeout(1000)
+        if not gh_frame():                               # no frame here: ask Greenhouse which board has the job
+            emb = greenhouse_embed(url, company)
+            if emb:
+                page.goto(emb, wait_until='domcontentloaded', timeout=45000)
+                _settle(page)
     for _ in range(hops):
-        gh = next((f.url for f in page.frames if 'greenhouse.io' in (f.url or '') and 'job_app' in (f.url or '')), '')
+        gh = gh_frame()
         if gh and gh != page.url:                        # a form embedded in a careers page: open it directly
             page.goto(gh, wait_until='domcontentloaded', timeout=45000)
             _settle(page)
@@ -1355,13 +1538,53 @@ def apply_job(url, pdf_path, letter, contact, answers=None, ask=None, do_submit=
     return run(fn)
 
 
+def _open_tab(ctx, url):
+    """The tab APEX left open at `url`: the same address (two Greenhouse forms differ only in
+    their query), else the only tab on the same page when the query changed."""
+    want = (url or '').split('#')[0].rstrip('/')
+    for p in reversed(ctx.pages):
+        if p.url.split('#')[0].rstrip('/') == want:
+            return p
+    bare = want.split('?')[0].rstrip('/')
+    same = [p for p in ctx.pages if p.url.split('#')[0].split('?')[0].rstrip('/') == bare]
+    return same[0] if len(same) == 1 else None
+
+
+def enter_code(url, code, shot_path=''):
+    """Type the emailed security code into the application APEX left open and submit it again.
+    Returns (result, error) like submit_open; 'gone' when the tab is no longer open, 'invalid'
+    when the page shows no code field."""
+    code = re.sub(r'\s+', '', str(code or ''))
+
+    def fn(ctx):
+        page = _open_tab(ctx, url)
+        if page is None:
+            return {'status': 'gone', 'detail': 'the application is no longer open', 'url': url, 'missing': []}
+        page.bring_to_front()
+        scope = _form_scope(page)
+        boxes = _code_boxes(scope)
+        if not boxes or not code:
+            return {'status': 'invalid', 'detail': 'no security code field on the open application', 'url': page.url, 'missing': []}
+        if len(boxes) > 1:                               # one box per character
+            for box, ch in zip(boxes, code):
+                box.fill(ch, timeout=3000)
+        else:
+            boxes[0].fill(code, timeout=3000)
+        page.wait_for_timeout(400)
+        status, detail = submit(scope, shot_path)
+        r = {'status': status, 'detail': detail, 'url': page.url, 'missing': []}
+        if status == 'submitted':
+            page.close()
+        return r
+    return run(fn, timeout=120)
+
+
 def submit_open(url, shot_path=''):
     """Press Submit on an application APEX filled and left open in its window (review mode).
     Returns (result, error): result has status 'submitted', 'needs_you' (required answers still
-    blank), 'captcha', 'invalid', 'unconfirmed' or 'gone' (the tab is no longer open)."""
+    blank), 'captcha', 'invalid', 'code', 'unconfirmed' or 'gone' (the tab is no longer open)."""
     def fn(ctx):
-        key = (url or '').split('#')[0].split('?')[0].rstrip('/')
-        page = next((p for p in reversed(ctx.pages) if p.url.split('#')[0].split('?')[0].rstrip('/') == key), None)
+        page = _open_tab(ctx, url)
         if page is None:
             return {'status': 'gone', 'detail': 'the filled form is no longer open', 'url': url, 'missing': []}
         page.bring_to_front()

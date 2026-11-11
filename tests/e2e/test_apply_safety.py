@@ -122,3 +122,104 @@ def test_the_record_of_what_was_entered_and_submit_later(pg, tmp_path):
     status, detail = apex_apply.submit(scope, str(tmp_path / 'x_confirmation.png'))
     assert status == 'submitted' and page.evaluate('window.SUBMITTED') == 1
     assert (tmp_path / 'x_confirmation.png').exists()
+
+
+# ── Ashby's Yes / No buttons and class-marked required questions; the emailed security code ──
+ASHBY_PAGE = """<!doctype html><html><body><h1>Lead Forward Deployed Engineer</h1>
+  <form onsubmit="event.preventDefault();
+      const yn = document.querySelector('[data-option][aria-pressed=true]');
+      const rc = document.querySelector('input[name=rc]:checked');
+      if (!yn || !rc) { document.getElementById('err').textContent = 'Missing entry for required field: Sponsorship'; return; }
+      window.SENT = { sponsor: yn.dataset.option, consent: rc.value };
+      document.body.innerHTML = '<p>Thank you for applying!</p>'">
+    <label for="n">Full Name*</label><input id="n" required><label for="em">Email*</label><input id="em" type="email" required>
+    <label for="cv">Resume</label><input id="cv" type="file">
+    <div class="_fieldEntry_1 ashby-application-form-field-entry">
+      <label class="_heading _required_f7 ashby-application-form-question-title" for="q1">Will you require company sponsorship now or in the future?</label>
+      <div class="_container _yesno_1e3 ashby-application-form-input-yesno">
+        <button type="button" data-option="yes" aria-pressed="false" onclick="press(this)">Yes</button>
+        <button type="button" data-option="no" aria-pressed="false" onclick="press(this)">No</button>
+        <input type="checkbox" tabindex="-1" name="q1"></div></div>
+    <fieldset class="_fieldEntry_1 ashby-application-form-input-radio-group">
+      <label class="_heading _required_f7 ashby-application-form-question-title">Interview Recording Consent</label>
+      <div><input type="radio" id="r0" name="rc" value="yes"><label for="r0">Yes, I consent to be recorded</label></div>
+      <div><input type="radio" id="r1" name="rc" value="out"><label for="r1">Opt out of recording</label></div></fieldset>
+    <p id="err" role="alert"></p>
+    <button type="submit">Submit Application</button></form>
+  <script>function press(b) { b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }</script>
+</body></html>"""
+CODE_PAGE = """<!doctype html><html><body><h1>Machine Learning Engineer II</h1>
+  <form onsubmit="event.preventDefault(); go()">
+    <label for="fn">First Name*</label><input id="fn" required><label for="ln">Last Name*</label><input id="ln" required>
+    <label for="em">Email*</label><input id="em" type="email" required><label for="cv">Resume</label><input id="cv" type="file">
+    <div id="sec" style="display:none"><p>Enter the 8-character security code we emailed you, then resubmit.</p>
+      <span id="boxes"></span></div>
+    <button type="submit">Submit application</button></form>
+  <script>
+    function go() {
+      const sec = document.getElementById('sec');
+      if (sec.style.display === 'none') {
+        sec.style.display = 'block';
+        for (let i = 0; i < 8; i++) { const b = document.createElement('input'); b.id = 'security-input-' + i; b.maxLength = 1; document.getElementById('boxes').appendChild(b); }
+        return;
+      }
+      const code = [...document.querySelectorAll('[id^=security-input]')].map(b => b.value).join('');
+      if (code !== 'nIFLfjy3') return;
+      window.CODE = code; document.body.innerHTML = '<p>Thank you for applying.</p>';
+    }
+  </script>
+</body></html>"""
+
+
+def test_yes_no_buttons_and_class_marked_required_questions(pg, tmp_path):
+    (tmp_path / 'ashby.html').write_text(ASHBY_PAGE, encoding='utf-8')
+    pdf = tmp_path / 'r.pdf'
+    pdf.write_bytes(b'%PDF-1.4\n')
+    page = apex_apply.reach_form(pg, (tmp_path / 'ashby.html').as_uri())
+    qs = {q['label']: q for q in page.evaluate(apex_apply._EXTRACT)}
+    yn = qs['Will you require company sponsorship now or in the future?']
+    assert (yn['kind'], yn['options'], yn['required']) == ('buttons', ['Yes', 'No'], True)
+    assert qs['Interview Recording Consent']['required'] is True, 'the required marker is a class on the title'
+    # Without the person's answer on being recorded nothing is submitted, and the question comes back with its choices.
+    r = apex_apply.fill_form(page, page.url, str(pdf), '', CONTACT, {'sponsorship': 'No'}, ask=None, do_submit=True)
+    assert r['status'] == 'needs_you' and r['missing'] == ['Interview Recording Consent'], r
+    assert r['record']['?']['Interview Recording Consent']['options'] == ['Yes, I consent to be recorded', 'Opt out of recording']
+    assert r['record']['Will you require company sponsorship now or in the future?'] == 'No'
+    assert page.evaluate('window.SENT') is None
+    # Answered once in APEX, it is used from then on.
+    page = apex_apply.reach_form(pg, (tmp_path / 'ashby.html').as_uri())
+    answers = {'sponsorship': 'No', 'custom': {'interview recording consent': 'Opt out of recording'}}
+    r = apex_apply.fill_form(page, page.url, str(pdf), '', CONTACT, answers, ask=None, do_submit=True)
+    assert r['status'] == 'submitted', r
+    assert '?' not in r['record']
+
+
+def test_an_emailed_security_code_is_a_step_not_a_dead_end(pg, tmp_path):
+    (tmp_path / 'code.html').write_text(CODE_PAGE, encoding='utf-8')
+    pdf = tmp_path / 'r.pdf'
+    pdf.write_bytes(b'%PDF-1.4\n')
+    page = apex_apply.reach_form(pg, (tmp_path / 'code.html').as_uri())
+    r = apex_apply.fill_form(page, page.url, str(pdf), '', CONTACT, {}, ask=None, do_submit=True)
+    assert r['status'] == 'code' and 'security code' in r['detail'], r
+    boxes = apex_apply._code_boxes(page)
+    assert len(boxes) == 8
+    for box, ch in zip(boxes, 'nIFLfjy3'):
+        box.fill(ch)
+    status, _detail = apex_apply.submit(page, str(tmp_path / 'x_confirmation.png'))
+    assert status == 'submitted'
+    assert (tmp_path / 'x_confirmation.png').exists()
+
+
+def test_a_closed_posting_is_reported_as_closed_not_as_a_question(pg, browser, tmp_path):
+    (tmp_path / 'gone.html').write_text('<!doctype html><html><body><h1>Careers</h1>'
+                                        '<p>Sorry, this position has been filled. See our other open roles.</p></body></html>', encoding='utf-8')
+    pdf = tmp_path / 'r.pdf'
+    pdf.write_bytes(b'%PDF-1.4\n')
+    r = apex_apply.fill_form(pg, (tmp_path / 'gone.html').as_uri(), str(pdf), '', CONTACT, {}, ask=None, do_submit=True)
+    assert r['status'] == 'closed' and 'position has been filled' in r['detail'] and r['missing'] == [], r
+    # an open form that merely mentions closing dates is still a form
+    (tmp_path / 'app.html').write_text(APP_PAGE.replace('<h1>Staff ML Engineer</h1>', '<h1>Staff ML Engineer</h1><p>Applications are reviewed weekly.</p>'),
+                                       encoding='utf-8')
+    page = apex_apply.reach_form(browser.new_page(), (tmp_path / "app.html").as_uri())
+    assert apex_apply.closed_posting(page) == ''
+    page.close()

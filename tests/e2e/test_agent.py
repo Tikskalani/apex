@@ -227,3 +227,21 @@ def test_report_activity_and_submit_now_routes(app, fixture_resume):
     st, j = call(app, 'POST', '/api/agent/report/send', {'profile': pid, 'to': 'not-an-address'})
     assert st == 400
     call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})
+
+
+def test_questions_code_and_retry_routes(app, fixture_resume):
+    st, j = call(app, 'POST', '/api/agent/profiles', {'name': 'Q', 'targets': 'Data Analyst', 'base_resume': fixture_resume, 'active': False})
+    pid = j['profile']['id']
+    st, j = call(app, 'GET', '/api/agent/questions?profile=' + pid)
+    assert st == 200 and j == {'questions': []}
+    st, j = call(app, 'POST', '/api/agent/questions', {'profile': pid, 'answers': {'How many years of SQL?': '6'}})
+    assert st == 200 and j == {'saved': 1, 'retrying': 0}
+    prof = next(p for p in call(app, 'GET', '/api/agent/profiles')[1]['profiles'] if p['id'] == pid)
+    assert prof['answers']['custom'] == {'how many years of sql': '6'}
+    st, j = call(app, 'POST', '/api/agent/questions', {'profile': pid, 'answers': ['not', 'a', 'map']})
+    assert st == 400
+    st, j = call(app, 'POST', '/api/agent/retry', {'profile': pid})
+    assert st == 200 and j == {'retrying': 0}
+    st, j = call(app, 'POST', '/api/agent/code', {'id': 'nope', 'code': '12345678'})
+    assert st == 404
+    call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})

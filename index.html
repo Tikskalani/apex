@@ -1818,7 +1818,11 @@ mark.blank { background: var(--acc-bg); color: var(--acc-soft); border: 1px dash
               <button class="btn btn-sm" data-action="agReportSend" title="Email the report">Email report</button>
             </div>
             <div id="ag-checklist" style="margin-top:var(--s3)"></div>
-            <div id="ag-status" role="status" style="margin-top:var(--s3);font-size:13px;color:var(--fg-2)"></div>
+            <div id="ag-questions" style="margin-top:var(--s3)"></div>
+            <div style="display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;margin-top:var(--s3)">
+              <div id="ag-status" role="status" style="font-size:13px;color:var(--fg-2)"></div>
+              <button class="btn btn-sm" id="ag-retry" data-action="agRetry" hidden title="Apply again to the prepared jobs that stopped for a reason APEX can now get past">Retry stalled</button>
+            </div>
             <details style="margin-top:var(--s3)">
               <summary style="cursor:pointer;font-weight:600">Add jobs by link</summary>
               <p style="font-size:13px;color:var(--fg-2);margin:var(--s2) 0">Paste job links, one per line: LinkedIn, Indeed, Greenhouse, Lever, Ashby or a company careers page. APEX reads each posting, finds the employer's own application when the link is a job board's, tailors your resume to the posting, writes the cover letter and applies.</p>
@@ -2651,6 +2655,9 @@ async function agQueue() {
     const j = await api('/api/agent/queue?profile=' + encodeURIComponent(AG.pid));
     AG.items = j.items || [];
     if (j.cost) AG.cost = j.cost;
+    const stalled = AG.items.filter(i => i.status === 'ready' && i.kit && i.kit.attempt && !['filled', 'captcha'].includes(i.kit.attempt.status)).length;
+    $('ag-retry').hidden = !stalled;
+    if (stalled !== AG.stalled) { AG.stalled = stalled; questionsLoad(); }
     const prof = AG.profiles.find(p => p.id === AG.pid) || {};
     const n = st => AG.items.filter(i => i.status === st).length;
     $('ag-status').textContent = j.scanning ? 'Scanning job boards…'
@@ -2691,13 +2698,19 @@ function agCard(i) {
   else if (i.status === 'applied') act = k.submission
       ? `<span style="font-size:13px;color:var(--green-soft)">✓ Submitted by APEX ${escHtml(k.submission.at || '')} · in the Tracker</span>${link}` + recordHtml(k.submission.record)
       : `<span style="font-size:13px;color:var(--green-soft)">Applied · in the Tracker</span>${link}`;
-  const ATTEMPT = { needs_you: 'needs your answer to: ', captcha: 'the site wants a bot check', invalid: 'the site flagged: ',
-                    unconfirmed: 'no confirmation seen after Submit', error: '', below_bar: '', filled: '' };
+  const ATTEMPT = { needs_you: 'needs your answer to: ', captcha: 'the site wants a bot check', invalid: 'the site wants: ',
+                    unconfirmed: 'no confirmation seen after Submit', error: '', below_bar: '', filled: '', code: '' };
   let tried = '';
   if (i.status === 'ready' && k.attempt) {
     const a = k.attempt;
     if (a.status === 'filled') tried = `<div style="font-size:12.5px;color:var(--green-soft);margin-top:6px">Filled and waiting for your review (${escHtml(a.at || '')}). Check it in the APEX window, then <b>Submit now</b>.</div>` + recordHtml(a.record);
     else if (a.status === 'below_bar') tried = `<div style="font-size:12.5px;color:var(--amber);margin-top:6px">Held back: ${escHtml(a.detail || 'below your quality bar')}. Apply sends it anyway.</div>`;
+    else if (a.status === 'code') tried = `<div style="font-size:12.5px;color:var(--amber);margin-top:6px">Filled and submitted ${escHtml(a.at || '')}. The site emailed you a <b>security code</b> and accepts the application once it is entered:</div>
+      <div style="display:flex;gap:var(--s2);align-items:center;margin-top:6px;flex-wrap:wrap">
+        <input data-code-for="${escHtml(i.id)}" aria-label="Security code from the email" placeholder="Code from the email" autocomplete="one-time-code" style="max-width:190px">
+        <button class="btn btn-primary btn-sm" data-action="agCode" data-arg="${escHtml(i.id)}">Enter code and finish</button>
+        <span style="font-size:12px;color:var(--fg-3)">With email set up in Alerts, APEX reads the code itself.</span></div>` + recordHtml(a.record);
+    else if (a.status === 'invalid' || (a.status === 'needs_you' && arr(a.missing).length && !a.detail)) tried = `<div style="font-size:12.5px;color:var(--amber);margin-top:6px">Waiting on your answer to: ${escHtml(arr(a.missing).slice(0, 3).join('; '))}${arr(a.missing).length > 3 ? ` and ${arr(a.missing).length - 3} more` : ''}. Answer under <b>Questions waiting on you</b> above (once, for every application), and APEX sends it.</div>` + recordHtml(a.record);
     else tried = `<div style="font-size:12.5px;color:var(--amber);margin-top:6px">APEX tried to apply ${escHtml(a.at || '')}: `
       + escHtml((ATTEMPT[a.status] ?? a.status) + (a.status === 'needs_you' ? arr(a.missing).slice(0, 3).join('; ') : a.detail || ''))
       + '. Press Apply to finish it in the APEX window.</div>' + recordHtml(a.record);
@@ -2797,6 +2810,71 @@ async function agApplyNow(btn) {
   await agAct('/api/agent/approve', [btn.dataset.arg], btn);
 }
 
+// ── questions that stopped applications: answered once, used on every form ───
+async function questionsLoad() {
+  const box = $('ag-questions');
+  if (!AG.pid) { box.innerHTML = ''; return; }
+  try {
+    const j = await api('/api/agent/questions?profile=' + encodeURIComponent(AG.pid));
+    const open = (j.questions || []).filter(q => !q.answer);
+    if (!open.length) { box.innerHTML = ''; return; }
+    const jobs = new Set(open.flatMap(q => q.jobs)).size;
+    const field = (q, n) => q.options && q.options.length
+      ? `<select data-q="${n}" aria-label="${escHtml(q.question)}"><option value="">Choose…</option>${q.options.map(o => `<option>${escHtml(o)}</option>`).join('')}</select>`
+      : `<input data-q="${n}" aria-label="${escHtml(q.question)}" placeholder="Your answer">`;
+    AG.questions = open;
+    box.innerHTML = `<div class="block" style="border-color:var(--amber)">
+      <div style="font-weight:600">Questions waiting on you · ${open.length} question${open.length === 1 ? '' : 's'} holding ${jobs} application${jobs === 1 ? '' : 's'}</div>
+      <p style="font-size:13px;color:var(--fg-2);margin:4px 0 var(--s3)">Forms asked these and only you know the answer. Answer once: APEX keeps it on your profile, uses it on every later form that asks the same thing, and sends the applications that were waiting. Leave one blank to answer it later.</p>
+      <div style="display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:8px 12px;align-items:center">
+        ${open.map((q, n) => `<div style="font-size:13px">${escHtml(q.question)}<div style="font-size:12px;color:var(--fg-3)">${escHtml(q.jobs.slice(0, 2).join(' · '))}${q.jobs.length > 2 ? ` and ${q.jobs.length - 2} more` : ''}</div></div>${field(q, n)}`).join('')}
+      </div>
+      <div style="margin-top:var(--s3)"><button class="btn btn-primary btn-sm" data-action="agAnswers">Save answers and send those applications</button></div></div>`;
+  } catch (e) { box.innerHTML = ''; }
+}
+
+async function agAnswers(btn) {
+  const answers = {};
+  $('ag-questions').querySelectorAll('[data-q]').forEach(el => {
+    const q = (AG.questions || [])[Number(el.dataset.q)];
+    if (q && el.value.trim()) answers[q.question] = el.value.trim();
+  });
+  if (!Object.keys(answers).length) return toast('Answer at least one question first', 'err');
+  btn.disabled = true;
+  try {
+    const j = await api('/api/agent/questions', { profile: AG.pid, answers });
+    toast(j.retrying ? `Saved. APEX is sending ${j.retrying} application${j.retrying === 1 ? '' : 's'} that waited on ${j.retrying === 1 ? 'that' : 'those'}.` : 'Saved. Applications that still wait on other questions stay listed.', 'ok');
+    await agLoad(); questionsLoad(); agQueue();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
+async function agCode(btn) {
+  const id = btn.dataset.arg;
+  const box = document.querySelector(`[data-code-for="${CSS.escape(id)}"]`);
+  const code = (box && box.value || '').trim();
+  if (!code) return toast('Paste the code from the email first', 'err');
+  const it = AG.items.find(x => x.id === id) || {};
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Finishing…';
+  try {
+    const j = await api('/api/agent/code', { id, code });
+    if (j.status === 'submitted') toast(`Submitted ✓ ${it.title} at ${it.company}. It is in the Tracker.`, 'ok');
+    else toast(`Not accepted: ${j.detail || j.status}`, 'err');
+    agQueue(); loadPipeline();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = 'Enter code and finish'; }
+}
+
+async function agRetry(btn) {
+  btn.disabled = true;
+  try {
+    const j = await api('/api/agent/retry', { profile: AG.pid });
+    toast(j.retrying ? `APEX is applying again to ${j.retrying} job${j.retrying === 1 ? '' : 's'}.` : 'Nothing to retry: what is left waits on your answers, a code or a bot check.', j.retrying ? 'ok' : '');
+    agQueue();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
 async function agSubmitNow(btn) {
   const id = btn.dataset.arg;
   const it = AG.items.find(x => x.id === id) || {};
@@ -2873,6 +2951,9 @@ const ACTIONS = {
   agSkip:      el => agAct('/api/agent/skip', [el.dataset.arg], el),
   agApplied:   el => agApplied(el),
   agSubmitNow: el => agSubmitNow(el),
+  agCode: el => agCode(el),
+  agAnswers: el => agAnswers(el),
+  agRetry: el => agRetry(el),
   agReport:    () => { if (!AG.pid) return; window.open(SERVER + '/report?profile=' + encodeURIComponent(AG.pid) + (CLIENT.id ? '&client=' + encodeURIComponent(CLIENT.id) : ''), '_blank', 'noopener'); },
   agReportSend: el => agReportSend(el),
   agApply:     el => agApply(el),

@@ -312,3 +312,28 @@ def test_kit_costs_are_the_measured_spend_of_ready_and_applied_kits():
     assert S.kit_costs(p['id'], owner='other') == []
     S.update_queue_item(ids[3], posting='the posting text, fetched later')
     assert S.get_queue_item(ids[3])['posting'] == 'the posting text, fetched later'
+
+
+def test_backup_is_a_consistent_copy_and_old_ones_are_pruned(tmp_path):
+    S.save_profile({'name': 'Me', 'targets': 'AI Engineer'})
+    dest = tmp_path / 'backups'
+    dest.mkdir()
+    for d in range(1, 10):
+        (dest / f'apex-2026-01-{d:02d}.db').write_bytes(b'old')
+    (dest / 'notes.txt').write_text('not a backup')
+    path = S.backup(str(dest), keep=7)
+    names = sorted(p.name for p in dest.iterdir())
+    assert len([n for n in names if n.startswith('apex-')]) == 7 and 'notes.txt' in names and 'apex-2026-01-01.db' not in names
+    c = sqlite3.connect(path)
+    assert c.execute('select name from profiles').fetchall() == [('Me',)]
+    c.close()
+
+
+def test_custom_answers_are_kept_bounded_and_survive_a_profile_save():
+    p = S.save_profile({'name': 'Me', 'targets': 'AI Engineer'})
+    p = S.set_profile_answers(p['id'], {'authorized': 'Yes', 'custom': {'years of python': '6', '': 'x', 'blank': ' '}, 'nope': 'dropped'})
+    assert p['answers'] == {'authorized': 'Yes', 'custom': {'years of python': '6'}}
+    with pytest.raises(S.StoreError):
+        S.set_profile_answers('missing', {})
+    with pytest.raises(S.StoreError):
+        S.set_profile_answers(p['id'], {'authorized': 'Yes'}, owner='someone-else')

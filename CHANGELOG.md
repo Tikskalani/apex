@@ -6,6 +6,28 @@ All notable changes to APEX. Newest first.
 
 ## Unreleased
 
+### Applications that stalled (audit of real use, 2026-11-11)
+
+On 2026-10-27 the agent prepared 83 applications and sent 3. Every stalled one was read, with the inbox as evidence, and each cause fixed:
+
+- **Held for a non-reason (28).** A kit whose tailored resume the blind judge scored below the original was held "below the bar". The judge's veto had already put the original back, so the kit held the stronger resume. Only fit under the bar holds a job now.
+- **Greenhouse's emailed security code (every Greenhouse application).** Greenhouse accepts an application only after an 8-character code it emails is entered and the form resubmitted. APEX reported "no confirmation". It now recognises the step (`status: code`), reads the code from the inbox set up in the Alerts tab (only a message naming that company), enters it and resubmits; with no inbox set up the card asks for the code. `POST /api/agent/code`.
+- **Greenhouse behind a careers page (9).** `…?gh_jid=123` was turned into an embed link without the board's name, which opens nothing. The careers page is opened as it is; if it shows no Greenhouse frame, the board is found by asking Greenhouse which of the company's likely names has the job.
+- **Closed postings.** A job the board no longer lists (Greenhouse `error=true`, a page saying the position is filled, a careers page whose Greenhouse job is gone) is retired from the queue as closed instead of waiting on the person.
+- **Ashby.** Its Yes / No questions are a pair of buttons and its required marker a class on the question title: both are read now (two applications were rejected for a sponsorship answer the profile had).
+- **Questions only the person can answer.** They are collected under **Questions waiting on you** in the Apply Queue with the choices the form offered. An answer is kept on the profile (`answers.custom`), used on every later form that asks the same question (or one worded almost the same), and the applications that waited on it are sent. `GET/POST /api/agent/questions`. A consent to being recorded is such a question, never a box APEX ticks.
+- **Wrong answer.** "Have you built with X? … would love to hear about it" was answered "Job board" by the how-did-you-hear rule. The rule now needs the question's own wording.
+- **Job-board copies (about 20).** A posting that exists only on an aggregator, with no employer posting or site found, is not tailored: the item fails with the reason before any model call.
+- **No daily cap on what you approved.** Auto-submit stopped at the profile's "best N each day" even for jobs approved by hand. Everything prepared goes; N only limits what is prepared without asking.
+- **Retry.** A release that fixes a way applications stalled sends those again once at start-up (`APPLY_REV`), **Retry stalled** does it on request (`POST /api/agent/retry`), never for a possibly-submitted form on another site, at most 4 tries a job.
+- Two jobs at one company overwrote each other's resume PDF and screenshots: file names carry the job's id. Links typed into forms must name the candidate's own profile. A salary goes into a numbers-only box as digits. "Where are you currently based?" is the city question. A city list fetched as you type is waited for.
+
+### Operations
+
+- The database is copied once a day to `apex_files/backups/` (SQLite's backup API, the last 7 kept).
+- `APEX_AGENT_HOLD=1` starts APEX without scanning or submitting by itself (maintenance).
+- Economy tier: the alignment's retry keeps its prompt prefix (prompt cache) and keyword classification runs on the check model.
+
 ### Cost
 
 - **Economy tier** (the job agent's default, per profile). Measured before: a prepared application was 15 Opus calls and about $0.96, 37% of it reasoning tokens on verification calls; the page quoted 30¢. Now the full pipeline runs **once per resume** (the base: your resume optimized for your first target with the terms your scanned postings ask for most, kept until the resume, targets or vault change) and each posting gets an **alignment pass**: one writer call that may change the summary, the skills order and at most six bullets, then the same deterministic fact gate, model audit with one retry, page budget and blind judge with veto. In the economy tier Sonnet writes and Haiku checks (`MODEL_WRITER`, `MODEL_CHECK` in config.json), at low reasoning effort for everything but the writer. **Best** keeps the full pipeline on `MODEL` for every posting. The profile editor has the switch.

@@ -29,16 +29,102 @@ def test_quality_bar_and_review_mode_in_the_autopilot(server, db, monkeypatch):
                            'min_fit_submit': 60, 'review_first': True})['id']
     good = _ready_item(st, pid, 'Good', 80)
     _ready_item(st, pid, 'Low', 45)
-    _ready_item(st, pid, 'Worse', 85, score_before=70, score_after=50)
+    vetoed = _ready_item(st, pid, 'Vetoed', 85, score_before=70, score_after=50)
     calls = []
     monkeypatch.setattr(server, 'agent_submit', lambda qid, owner='', **kw: calls.append((qid, kw)) or {'status': 'filled'})
-    monkeypatch.setattr(server, 'submitted_today', lambda *a, **k: 0, raising=False)
     server.agent_autosubmit()
-    assert [c[0] for c in calls] == [good] and calls[0][1] == {'do_submit': False}, 'only the job above the bar, and only filled (review mode)'
+    # A tailored resume the judge scored lower was already replaced by the original (the veto),
+    # so that kit goes too: 28 of 83 real applications were once held back for this non-reason.
+    assert sorted(c[0] for c in calls) == sorted([good, vetoed]) and all(c[1] == {'do_submit': False} for c in calls), \
+        'the jobs above the bar, and only filled (review mode)'
     att = {i['company']: ((i['kit'] or {}).get('attempt') or {}) for i in st.list_queue(pid)}
     assert att['Low']['status'] == 'below_bar' and 'under your bar of 60' in att['Low']['detail']
-    assert att['Worse']['status'] == 'below_bar' and 'below the original' in att['Worse']['detail']
-    assert server.below_bar({'fit': 90, 'kit': {}}, 55) == ''
+    assert server.below_bar({'fit': 90, 'kit': {'score_before': 70, 'score_after': 50}}, 55) == ''
+
+
+def test_everything_prepared_goes_not_only_the_daily_number(server, db, monkeypatch):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True, 'auto_prepare': 1})['id']
+    ids = [_ready_item(st, pid, f'Co{n}', 80) for n in range(4)]
+    calls = []
+    monkeypatch.setattr(server, 'agent_submit', lambda qid, owner='', **kw: calls.append(qid) or {'status': 'submitted'})
+    server.agent_autosubmit()
+    assert sorted(calls) == sorted(ids), 'approved jobs are not rationed to the auto-prepare number'
+    monkeypatch.setattr(server, 'AGENT_HOLD', True)
+    calls.clear()
+    server.agent_autosubmit()
+    assert calls == [], 'APEX_AGENT_HOLD: nothing is submitted by itself'
+
+
+def test_stalled_applications_go_again_when_their_cause_is_gone(server, db):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    q = 'How many years of experience do you have as a software engineer? *'
+    asked = _ready_item(st, pid, 'Asked', 80, attempt={'status': 'needs_you', 'missing': [q], 'detail': '',
+                                                        'questions': {q: {'kind': 'select', 'options': ['0-2', '3-5', '6+']}}})
+    held = _ready_item(st, pid, 'Held', 80, attempt={'status': 'below_bar', 'detail': 'the tailored resume scored 60, below the original 61', 'missing': []})
+    gh = _ready_item(st, pid, 'Embed', 80, attempt={'status': 'needs_you', 'missing': ['APEX could not find the application form on job-boards.greenhouse.io; open it'],
+                                                    'detail': 'APEX could not find the application form on job-boards.greenhouse.io; open it'})
+    code = _ready_item(st, pid, 'Code', 80, attempt={'status': 'unconfirmed', 'detail': 'no confirmation appeared after Submit', 'missing': [],
+                                                     'url_final': 'https://job-boards.greenhouse.io/x/jobs/1'})
+    other = _ready_item(st, pid, 'Other', 80, attempt={'status': 'unconfirmed', 'detail': 'no confirmation appeared after Submit', 'missing': [],
+                                                       'url_final': 'https://careers.example.com/apply/1'})
+    copy = _ready_item(st, pid, 'Copy', 80, attempt={'status': 'needs_you', 'missing': ['jobleads.com only has a copy of this posting and no link'],
+                                                     'detail': 'jobleads.com only has a copy of this posting and no link'})
+    has = lambda: {i['company'] for i in st.list_queue(pid) if (i['kit'] or {}).get('attempt')}
+    qs = server.agent_questions(pid)['questions']
+    assert [(r['question'], r['options'], r['jobs'], r['answer']) for r in qs] == [(q, ['0-2', '3-5', '6+'], ['Asked: AI Engineer'], '')], \
+        'only real questions are asked, each with its choices'
+    assert server.requeue_stalled(pid) == 3 and has() == {'Asked', 'Other', 'Copy'}, \
+        'once per release: the score hold, the Greenhouse form and the unentered code; never a maybe-submitted form elsewhere'
+    for i in (held, gh, code):
+        st.update_queue_item(i, kit=dict(st.get_queue_item(i)['kit'], attempt={'status': 'error', 'detail': 'again', 'missing': []}))
+    st.update_queue_item(code, kit=dict(st.get_queue_item(code)['kit'], attempt={'status': 'unconfirmed', 'detail': 'x', 'missing': [],
+                                                                               'url_final': 'https://job-boards.greenhouse.io/x/jobs/1'}))
+    assert server.requeue_stalled(pid) == 0, 'not again by itself within the same release'
+    r = server.agent_answer(pid, {q: '6+'})
+    assert r == {'saved': 1, 'retrying': 1} and 'Asked' not in has()
+    assert st.get_profile(pid)['answers']['custom'] == {'how many years of experience do you have as a software engineer': '6+'}
+    # the profile editor saves answers without `custom`: the person's answers survive
+    st.save_profile({'id': pid, 'name': 'Me', 'targets': 'AI Engineer', 'answers': {'authorized': 'Yes'}})
+    assert st.get_profile(pid)['answers'] == {'authorized': 'Yes', 'custom': {'how many years of experience do you have as a software engineer': '6+'}}
+    assert server.agent_questions(pid)['questions'] == []
+    assert asked and copy and other
+
+
+def test_links_and_files_that_went_out_wrong(server):
+    assert server.profile_link('linkedin', 'https://www.linkedin.com/') == '', 'a bare linkedin.com is nobody\'s profile'
+    assert server.profile_link('linkedin', 'linkedin.com/in/jo-rivera') == 'linkedin.com/in/jo-rivera'
+    assert server.profile_link('github', 'github.com/jorivera') == 'github.com/jorivera' and server.profile_link('github', 'https://github.com/') == ''
+    assert server.profile_link('site', 'https://jorivera.dev') == 'https://jorivera.dev' and server.profile_link('site', 'Portfolio') == ''
+    item = {'id': 'abcdef123456', 'company': 'Samsara', 'kit': {'struct': {'name': 'Jo Rivera', 'linkedin': 'https://www.linkedin.com/',
+                                                                           'website': 'github.com/jorivera'}}, 'reasons': {}}
+    c = server._contact(item, {'location': 'Houston, TX'})
+    assert (c['linkedin'], c['github'], c['website'], c['employer']) == ('', 'github.com/jorivera', '', 'Samsara')
+    a, b = server.file_stem(item, {'name': 'Jo Rivera'}), server.file_stem(dict(item, id='ffffff999999'), {'name': 'Jo Rivera'})
+    assert a == 'Jo_Rivera_Samsara_abcdef' and a != b, 'two jobs at one company keep separate files'
+
+
+def test_the_security_code_is_read_from_the_inbox_only_for_that_company(server):
+    mails = [{'subject': 'Security code for your application to Cresta', 'body': 'Copy and paste this code into the security code field on your application: 6IXG9sum After you enter'},
+             {'subject': 'Security code for your application to May Mobility', 'body': 'Copy and paste this code into the security code field on your application: nIFLfjy3 After you enter the code'},
+             {'subject': 'Your weekly digest', 'body': 'code: ABCDEFGH'}]
+    assert server.inbox_code('May Mobility', wait=0, fetch=lambda: mails) == 'nIFLfjy3'
+    assert server.inbox_code('Cresta', wait=0, fetch=lambda: mails) == '6IXG9sum'
+    assert server.inbox_code('Reddit', wait=0, fetch=lambda: mails) is None, 'another company\'s code is never used'
+
+
+def test_a_job_board_copy_with_no_employer_route_costs_nothing(server, monkeypatch):
+    monkeypatch.setattr(server, 'FIXTURE_JOBS', '')
+    monkeypatch.setattr(server, 'find_direct_posting', lambda company, title: None)
+    copy = {'url': 'https://www.jobleads.com/us/job/x', 'company': 'Infosys', 'title': 'Senior AI Engineer', 'reasons': {}}
+    with pytest.raises(RuntimeError, match='only has a copy of this posting'):
+        server.apply_route(copy)
+    assert server.apply_route(dict(copy, reasons={'website': 'https://infosys.com'})) == '', 'the employer site is searched at apply time'
+    monkeypatch.setattr(server, 'find_direct_posting', lambda company, title: {'url': 'https://job-boards.greenhouse.io/infosys/jobs/9'})
+    assert server.apply_route(copy) == 'https://job-boards.greenhouse.io/infosys/jobs/9'
+    assert server.apply_route({'url': 'https://jobs.ashbyhq.com/acme/1', 'company': 'Acme', 'title': 'AI Engineer'}) == ''
+    assert server.apply_route({'url': 'https://careers.acme.com/jobs/1', 'company': 'Acme', 'title': 'AI Engineer'}) == '', "an employer's own site"
 
 
 def test_submit_now_falls_back_to_a_full_apply_when_nothing_is_filled(server, db, monkeypatch):

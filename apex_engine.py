@@ -1360,7 +1360,7 @@ def _clean_answers(answers):
     return {str(k): str(v).strip()[:500] for k, v in (answers or {}).items() if str(v or '').strip()}
 
 
-def _verify(llm, doc, target, diag, answers, proposals, log):
+def _verify(llm, doc, target, diag, answers, proposals, log, note='', batch=None):
     """Gate + audit every proposed edit; one retry with the reasons. -> (accepted, rejected)."""
     unsupported = list(target.get('unsupported') or [])
     supported = list(target.get('supported') or [])
@@ -1402,7 +1402,7 @@ def _verify(llm, doc, target, diag, answers, proposals, log):
     retry_ids = [i for i in feedback if i in proposals]
     if retry_ids:
         log(f'  ↻ {len(retry_ids)} edit(s) failed verification; retrying with the reasons')
-        retry, _ = rewrite(llm, doc, target, diag, answers, only=set(retry_ids), feedback=feedback)
+        retry, _ = rewrite(llm, doc, target, diag, answers, only=set(retry_ids), feedback=feedback, note=note, batch=batch)
         fb_before = dict(feedback)
         for i in retry_ids:
             feedback.pop(i, None)
@@ -1607,7 +1607,8 @@ def align(llm, resume, target, log=lambda m: None, judge_it=True, max_edits=6):
         keep = sorted(bullets, key=lambda i: -len(proposals[i].get('keywords') or []))[:max_edits]
         proposals = {i: p for i, p in proposals.items() if i not in bullets or i in keep}
     log(f'  ✓ Alignment: {len(proposals)} line(s) proposed for this posting')
-    accepted, rejected = _verify(llm, doc, target, diag, {}, proposals, log)
+    accepted, rejected = _verify(llm, doc, target, diag, {}, proposals, log, note=ALIGN_NOTE.format(n=max_edits),
+                                 batch=ALIGN_BATCH)
     log(f'  ✓ {len(accepted)} edit(s) verified · {len(rejected)} kept as in the base (could not verify)')
     accepted.update(_fit_budget(llm, doc, target, accepted, order, log))
     result = _result(doc, diag, {i: p['lines'] for i, p in accepted.items()}, accepted, rejected, order, {})

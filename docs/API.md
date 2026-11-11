@@ -422,6 +422,10 @@ The job agent (`/api/agent/*`, JSON, local only):
 | GET | `/api/agent/activity` | `?profile=` | `{"activity": [{at, kind, title, company, detail, id?}]}` newest first: `submitted`, `needs_you`, `captcha`, `filled`, `below_bar`, `invalid`, `unconfirmed`, `followup_sent`, `status`, `ghosted` |
 | GET | `/api/agent/report` | `?profile=` | The client report as data: `{client, profile, targets, period, submitted, replies, followups, needs, upcoming, ghosts, gaps, postings, funnel, median_days_to_reply, recommendations}`; `GET /report?profile=&client=` renders it as a printable page |
 | POST | `/api/agent/report/send` | `profile`, `to` | `{"sent": true, "to"}` |
+| POST | `/api/agent/code` | `id`, `code` | The security code a site emailed (Greenhouse): typed into the application APEX left open, which is then resubmitted. Same response shape as `/api/agent/apply` |
+| GET | `/api/agent/questions` | `?profile=` | `{"questions": [{question, kind, options, jobs, answer}]}`: the questions prepared applications stopped on, each once, most jobs first |
+| POST | `/api/agent/questions` | `profile`, `answers` {question: answer; '' forgets} | `{"saved", "retrying"}`: kept on the profile as `answers.custom`; applications that only waited on them are sent |
+| POST | `/api/agent/retry` | `profile` | `{"retrying": n}`: applies again to prepared jobs that are not waiting on an unanswered question or a bot check |
 | POST | `/api/agent/submit_now` | `id` | Review mode: presses Submit on the form APEX filled and left open; same response shape as `/api/agent/apply` |
 | GET | `/api/agent/logins` | | `{"logins": [{host, email, created_at}]}`: sign-ins APEX created on career sites (no passwords) |
 | POST | `/api/agent/logins/reveal` | `host` | `{"email", "password"}` |

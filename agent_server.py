@@ -1633,8 +1633,13 @@ def fetch_structured_jobs(query, limit=50, location='', full=False):
         seen.add(key); jobs.append(j)
 
     if FIXTURE_JOBS:
+        from datetime import date, timedelta
         for j in _fixture().get('jobs', []):
-            _add(dict(j))
+            j = dict(j)
+            m = re.fullmatch(r'-(\d+)d', str(j.get('posted') or ''))     # "-5d": five days ago, so saved postings never age
+            if m:
+                j['posted'] = (date.today() - timedelta(days=int(m.group(1)))).isoformat()
+            _add(j)
         return {'jobs': jobs[:limit], 'parsed_location': location, 'parsed_query': query, 'sources': {'Fixture': len(jobs)}}
 
     def remotive():
@@ -2014,7 +2019,7 @@ RESUME:
 {original[:9000]}
 
 Return ONLY: {{"supported": ["keyword", ...], "unsupported": ["keyword", ...]}}''',
-                max_tokens=600, temp=0.0))
+                max_tokens=600, temp=0.0, model=MODEL_CHECK if _TIER.get() == 'economy' else None))
             supported += [k for k in verdict.get('supported', []) if k in unknown]
             unsupported = [k for k in unknown if k not in verdict.get('supported', [])]
         except Exception:
@@ -4026,6 +4031,8 @@ _AGENT_SCANNING = set()                 # profile ids with a scan in flight
 _AGENT_LOCK = threading.Lock()
 _AGENT_WORKERS = []                     # threads preparing approved items
 AGENT_PARALLEL = 3                      # kits prepared at once (each is a few model calls)
+# APEX_AGENT_HOLD=1: nothing is scanned or submitted by itself (maintenance, tests of a new release).
+AGENT_HOLD = os.environ.get('APEX_AGENT_HOLD', '').strip() not in ('', '0')
 
 
 def _local_today():
@@ -4603,6 +4610,25 @@ def posting_text(item, owner=''):
     raise RuntimeError('the posting has no text to tailor to (open the link and add it with "Add jobs by link")')
 
 
+def apply_route(item):
+    """Checked before a kit is paid for. A job-board copy of a posting cannot be applied through:
+    returns the employer's own posting when one is found ('' when the link itself is fine), and
+    raises when there is neither that nor the employer's site to look on."""
+    url = item.get('url') or ''
+    if FIXTURE_JOBS or not url or not needs_resolving(url) or not apex_apply.is_aggregator(url):
+        return ''
+    try:
+        d = find_direct_posting(item.get('company'), item.get('title'))
+    except Exception:
+        d = None
+    if d and d.get('url'):
+        return d['url']
+    if (item.get('reasons') or {}).get('website'):
+        return ''                                        # the employer's careers site is searched at apply time
+    raise RuntimeError(f'{apex_apply.host_of(url)} only has a copy of this posting and APEX found no employer page to apply on. '
+                       'Open it, find the employer\'s own posting and add that link with "Add jobs by link".')
+
+
 def base_key(prof):
     """What the economy base is made from: the resume, the targets and the evidence vault."""
     import hashlib
@@ -4643,6 +4669,7 @@ def agent_prepare(item, owner=''):
     Economy tier (default): the alignment pass on the profile's optimized base; Best: the
     full pipeline on MODEL. The kit records what the preparation cost."""
     prof = store.get_profile(item['profile_id'], owner=owner)
+    direct = apply_route(item)                           # raises when there is no way to apply: nothing is spent
     posting = posting_text(item, owner)
     meter = Meter()
     _RUN_METER.set(meter)
@@ -4673,7 +4700,7 @@ def agent_prepare(item, owner=''):
             'struct': struct,
             'changes': len(data.get('changes') or []), 'gaps': (data.get('gaps') or [])[:8],
             'score_before': data.get('match_score_before'), 'score_after': data.get('match_score_after'),
-            'tier': tier, 'cost_usd': spent['usd'], 'calls': spent['calls']}
+            'tier': tier, 'cost_usd': spent['usd'], 'calls': spent['calls'], **({'direct_url': direct} if direct else {})}
 
 
 def profile_for_resume(resume, owner=''):
@@ -4823,13 +4850,32 @@ def application_answerer(item, prof):
     return ask
 
 
+def profile_link(kind, value):
+    """`value` when it is a link to the candidate's own profile or site, else ''. A resume that
+    only says "LinkedIn" parses to https://www.linkedin.com/: that is nobody's profile and must
+    never be typed into an application."""
+    v = str(value or '').strip()
+    if not v:
+        return ''
+    rx = {'linkedin': r'linkedin\.com/(?:in|pub)/[\w%.\-]{2,}', 'github': r'github\.com/[A-Za-z0-9][\w\-]*/?$'}.get(kind)
+    if rx:
+        return v if re.search(rx, v, re.I) else ''
+    bare = re.sub(r'^https?://(?:www\.)?', '', v.lower()).strip('/')
+    if bare in ('linkedin.com', 'github.com', 'gitlab.com', 'twitter.com', 'x.com', 'medium.com') or '.' not in bare or ' ' in bare:
+        return ''
+    return v
+
+
 def _contact(item, prof):
     st = (item.get('kit') or {}).get('struct') or {}
     site = st.get('website') or ''
     exp = (st.get('experience') or [{}])[0] if isinstance(st.get('experience'), list) else {}
+    gh = st.get('github') or (site if 'github.com' in site.lower() else '')
     return {'name': st.get('name'), 'email': st.get('email'), 'phone': st.get('phone'),
-            'linkedin': st.get('linkedin'), 'location': st.get('location') or prof.get('location'),
-            'github': site if 'github.com' in site.lower() else '', 'website': '' if 'github.com' in site.lower() else site,
+            'linkedin': profile_link('linkedin', st.get('linkedin')), 'location': st.get('location') or prof.get('location'),
+            'github': profile_link('github', gh),
+            'website': '' if 'github.com' in site.lower() or 'linkedin.com' in site.lower() else profile_link('site', site),
+            'employer': item.get('company') or '',          # the company applied to (finds its Greenhouse board)
             'company': (exp or {}).get('company') or '', 'title': (exp or {}).get('title') or '',
             'source': (item.get('reasons') or {}).get('publisher')
                       or {'JSearch': 'Job board', 'Link': 'Company website'}.get(item.get('source') or '', item.get('source') or 'Job board')}
@@ -4862,8 +4908,7 @@ def agent_submit(qid, owner='', pdf_b64='', do_submit=None, template=''):
         return {'mode': 'link', 'status': 'link', 'url': url, 'filled': [], 'missing': [], 'detail': '', 'error': ''}
     os.makedirs(APPLY_DIR, exist_ok=True)
     st = kit.get('struct') or {}
-    stem = re.sub(r'[^A-Za-z0-9]+', '_', (st.get('name') or 'Resume')).strip('_') + '_' + \
-        re.sub(r'[^A-Za-z0-9]+', '_', item['company'] or 'job')[:40]
+    stem = file_stem(item, st)
     pdf_path = os.path.join(APPLY_DIR, f'{stem}_Resume.pdf')
     kit = dict(kit, template=str(template or kit.get('template') or 'tech')[:40])
     if pdf_b64:
@@ -4892,6 +4937,83 @@ def agent_submit(qid, owner='', pdf_b64='', do_submit=None, template=''):
     r = r or {'filled': [], 'missing': [], 'status': 'error', 'detail': ''}
     out = {'mode': 'filled', 'status': r['status'] if not err else 'error', 'url': url, 'url_final': r.get('url') or '', 'filled': r['filled'],
            'missing': r['missing'], 'detail': r['detail'], 'error': err, 'record': r.get('record') or {}}
+    kit = dict(kit, tries=int(kit.get('tries') or 0) + 1)
+    if out['status'] == 'code':                         # the site emailed a security code: read it when the inbox is set up
+        code = inbox_code(item['company'])
+        if code:
+            r2, err2 = apex_apply.enter_code(out['url_final'], code, os.path.join(APPLY_DIR, f'{stem}_confirmation.png'))
+            if r2 and r2['status'] != 'gone':
+                out.update(status=r2['status'], detail=r2['detail'], url_final=r2.get('url') or out['url_final'])
+            elif err2:
+                out['detail'] += f' ({err2})'
+    attempt = _attempt(out, stem)
+    if out['status'] == 'submitted':
+        store.update_queue_item(qid, owner=owner, kit=kit)
+        out['application_id'] = _finish_submission(qid, owner, item, attempt)
+    elif out['status'] == 'closed':                     # nothing to apply to any more: out of the queue, reason kept
+        store.update_queue_item(qid, owner=owner, status='skipped', kit=dict(kit, attempt=attempt))
+        print(f'  [agent] closed: {item["title"]} at {item["company"]}', flush=True)
+    else:
+        store.update_queue_item(qid, owner=owner, kit=dict(kit, attempt=attempt))
+    return out
+
+
+def file_stem(item, struct):
+    """The name of a job's files in apex_files/apply: candidate, company and the job's own id
+    (two jobs at one company must not overwrite each other's resume and pictures)."""
+    return (re.sub(r'[^A-Za-z0-9]+', '_', (struct.get('name') or 'Resume')).strip('_') + '_'
+            + re.sub(r'[^A-Za-z0-9]+', '_', item.get('company') or 'job')[:40].strip('_') + '_' + str(item['id'])[:6])
+
+
+_CODE_WAIT = int(os.environ.get('APEX_CODE_WAIT', '90'))         # seconds to wait for a security-code email
+
+
+def inbox_code(company, wait=None, fetch=None):
+    """The security code a site just emailed for an application to `company`, read from the
+    inbox set up in the Alerts tab (the same Gmail app password); None when no inbox is set up
+    or no code arrives in time. Only a message that names the company counts."""
+    smtp = _load_smtp_config()
+    if not (smtp['user'] and smtp['pass']) and fetch is None:
+        return None
+    fetch = fetch or (lambda: fetch_recent_emails(smtp['user'], smtp['pass'], days=1, limit=12))
+    words = [w for w in re.findall(r'[a-z0-9]+', (company or '').lower()) if len(w) > 2][:3]
+    end = time.time() + (_CODE_WAIT if wait is None else wait)
+    while True:
+        try:
+            for e in fetch():
+                subject = (e.get('subject') or '').lower()
+                if not re.search(r'security code|verification code', subject) or (words and not any(w in subject for w in words)):
+                    continue
+                m = re.search(r'(?:code[^:\n]{0,60}:|code is)\s*([A-Za-z0-9]{6,10})\b', e.get('body') or '')
+                if m:
+                    return m.group(1)
+        except InboxError as err:
+            print(f'  [agent] inbox: {err}', flush=True)
+            return None
+        if time.time() >= end:
+            return None
+        time.sleep(8)
+
+
+def agent_enter_code(qid, code, owner=''):
+    """The person pasted the emailed security code: type it into the application APEX left open
+    and submit. Same result shape as agent_submit."""
+    item = store.get_queue_item(qid, owner=owner)
+    kit = item['kit'] or {}
+    att = kit.get('attempt') or {}
+    if item['status'] != 'ready' or att.get('status') != 'code':
+        raise store.StoreError('This job is not waiting for a security code.')
+    code = re.sub(r'\s+', '', str(code or ''))
+    if not re.fullmatch(r'[A-Za-z0-9]{4,12}', code):
+        raise store.StoreError('Paste the code from the email (letters and digits only).')
+    stem = file_stem(item, kit.get('struct') or {})
+    r, err = apex_apply.enter_code(att.get('url_final') or '', code, os.path.join(APPLY_DIR, f'{stem}_confirmation.png'))
+    r = r or {'status': 'error', 'detail': err, 'missing': [], 'url': att.get('url_final')}
+    if r['status'] == 'gone':
+        raise store.StoreError('That application is no longer open in the APEX window. Press Apply to start it again; '
+                               'the site will email a new code.')
+    out = {'mode': 'filled', 'status': r['status'], 'url': item['url'], 'url_final': r.get('url') or att.get('url_final') or '',
+           'filled': [], 'missing': [], 'detail': r.get('detail') or '', 'error': err or '', 'record': att.get('record') or {}}
     attempt = _attempt(out, stem)
     if out['status'] == 'submitted':
         out['application_id'] = _finish_submission(qid, owner, item, attempt)
@@ -4902,9 +5024,20 @@ def agent_submit(qid, owner='', pdf_b64='', do_submit=None, template=''):
 
 def _attempt(out, stem):
     """What one apply attempt did, for the card, the audit trail and the report."""
-    record = {str(k)[:100]: str(v)[:200] for k, v in list((out.get('record') or {}).items())[:80]}
+    raw = dict(out.get('record') or {})
+    asked = raw.pop('?', None)                          # {question: {kind, options}} for what was left unanswered
+    asked = asked if isinstance(asked, dict) else {}
+    record = {str(k)[:100]: str(v)[:200] for k, v in list(raw.items())[:80]}
+    out['record'] = record
+    missing = [str(m) for m in (out.get('missing') or [])]
+    detail = out.get('detail') or out.get('error') or ''
+    if out['status'] == 'invalid':                      # the site named the fields it wants: they are questions for the person
+        named = list(dict.fromkeys(m.strip().rstrip('.') for m in re.findall(r'required field:\s*([^;\n]+)', detail) if m.strip()))
+        missing = named or missing
     form_png = os.path.join(APPLY_DIR, f'{stem}_form.png')
-    return {'status': out['status'], 'missing': (out.get('missing') or [])[:8], 'detail': (out.get('detail') or out.get('error') or '')[:300],
+    return {'status': out['status'], 'missing': missing[:8], 'detail': detail[:300],
+            'questions': {str(q)[:120]: {'kind': str((v or {}).get('kind') or ''), 'options': [str(o)[:120] for o in ((v or {}).get('options') or [])[:40]]}
+                          for q, v in list(asked.items())[:8]},
             'day': _local_today(), 'at': time.strftime('%Y-%m-%d %H:%M'), 'url_final': out.get('url_final') or '',
             'record': record, 'form_png': form_png if os.path.exists(form_png) else '',
             'confirmation_png': os.path.join(APPLY_DIR, f'{stem}_confirmation.png') if os.path.exists(os.path.join(APPLY_DIR, f'{stem}_confirmation.png')) else ''}
@@ -4939,8 +5072,7 @@ def agent_submit_now(qid, owner=''):
     att = kit.get('attempt') or {}
     if att.get('status') not in ('filled', 'needs_you', 'captcha') or not att.get('url_final'):
         return agent_submit(qid, owner, do_submit=True)
-    stem = re.sub(r'[^A-Za-z0-9]+', '_', ((kit.get('struct') or {}).get('name') or 'Resume')).strip('_') + '_' + \
-        re.sub(r'[^A-Za-z0-9]+', '_', item['company'] or 'job')[:40]
+    stem = file_stem(item, kit.get('struct') or {})
     r, err = apex_apply.submit_open(att['url_final'], os.path.join(APPLY_DIR, f'{stem}_confirmation.png'))
     r = r or {'status': 'error', 'detail': err, 'missing': [], 'url': att['url_final']}
     if r['status'] == 'gone':
@@ -4964,33 +5096,120 @@ _SUBMIT_LOCK = threading.Lock()
 
 
 def below_bar(item, bar):
-    """Why this prepared job should not go out unasked: fit under the profile's bar, or a tailored
-    resume that scored below the original. '' when it clears the bar."""
-    k = item.get('kit') or {}
+    """Why this prepared job should not go out unasked: its fit is under the profile's bar.
+    '' when it clears the bar. (A tailored resume the judge scored below the original is not a
+    reason: the judge's veto already put the original back, so the kit holds the stronger one.)"""
     if (item.get('fit') or 0) < bar:
         return f'fit {item.get("fit")} is under your bar of {bar}'
-    before, after = k.get('score_before'), k.get('score_after')
-    if before is not None and after is not None and after < before:
-        return f'the tailored resume scored {after}, below the original {before}'
     return ''
+
+
+# ── what stalls an application, and getting it moving again ───────────────────
+APPLY_REV = 2          # raised when a release fixes a way applications stalled: those are tried again once
+_NOT_A_QUESTION = re.compile(r'APEX could not|only has a copy|is not an application form|sign in|log in|create an account|'
+                             r'no Submit button|could not press|more pages than', re.I)
+
+
+def stalled_questions(att):
+    """The real questions an attempt stopped on (not "no form found" and the like)."""
+    if (att or {}).get('status') not in ('needs_you', 'invalid'):
+        return []
+    return [m for m in att.get('missing') or [] if m and not _NOT_A_QUESTION.search(m)]
+
+
+def agent_questions(pid, owner=''):
+    """The questions applications are waiting on, each once, with the jobs behind it and the
+    choices its form offered: [{question, kind, options, jobs, answer}], most jobs first."""
+    prof = store.get_profile(pid, owner=owner)
+    custom = (prof.get('answers') or {}).get('custom') or {}
+    out = {}
+    for i in store.list_queue(pid, owner=owner, statuses=('ready',)):
+        att = (i.get('kit') or {}).get('attempt') or {}
+        for q in stalled_questions(att):
+            key = apex_apply._norm(q)
+            info = (att.get('questions') or {}).get(q) or {}
+            row = out.setdefault(key, {'question': q, 'kind': info.get('kind') or '', 'options': info.get('options') or [],
+                                       'jobs': [], 'answer': apex_apply.custom_answer(q, custom) or ''})
+            if not row['options'] and info.get('options'):
+                row.update(kind=info.get('kind') or '', options=info['options'])
+            row['jobs'].append(f'{i["company"]}: {i["title"]}'[:120])
+    return {'questions': sorted(out.values(), key=lambda r: (bool(r['answer']), -len(r['jobs']), r['question']))}
+
+
+def agent_answer(pid, answers, owner=''):
+    """Keep the person's answers to form questions ({question: answer}; '' forgets one) on the
+    profile, then send the applications that were only waiting on them."""
+    prof = store.get_profile(pid, owner=owner)
+    cur = dict(prof.get('answers') or {})
+    custom = dict(cur.get('custom') or {})
+    for q, a in (answers or {}).items():
+        key = apex_apply._norm(q)[:300]
+        if not key:
+            continue
+        if str(a or '').strip():
+            custom[key] = str(a).strip()[:1000]
+        else:
+            custom.pop(key, None)
+    store.set_profile_answers(pid, dict(cur, custom=custom), owner=owner)
+    n = requeue_stalled(pid, owner)
+    if n:
+        threading.Thread(target=agent_autosubmit, args=(owner,), daemon=True).start()
+    return {'saved': len(custom), 'retrying': n}
+
+
+def requeue_stalled(pid, owner='', force=False):
+    """Clear the attempt of prepared jobs that can go now, so the agent applies again:
+    - questions the person has since answered (any time, up to 4 tries);
+    - once per release (APPLY_REV), the ways an earlier release stalled: held for a tailored
+      score, a Greenhouse form it could not open, an emailed code it never entered, a timeout.
+    force=True retries everything that is not waiting on an unanswered question or a bot check.
+    Never retries a submitted or possibly-submitted application on another site. Returns the count."""
+    prof = store.get_profile(pid, owner=owner)
+    custom = (prof.get('answers') or {}).get('custom') or {}
+    bar = int(prof.get('min_fit_submit') if prof.get('min_fit_submit') is not None else 55)
+    n = 0
+    for i in store.list_queue(pid, owner=owner, statuses=('ready',)):
+        kit = i.get('kit') or {}
+        att = kit.get('attempt')
+        if not att or int(kit.get('tries') or 0) >= 4:
+            continue
+        st, text = att.get('status'), ' '.join([att.get('detail') or ''] + [str(m) for m in att.get('missing') or []])
+        qs = stalled_questions(att)
+        first = kit.get('requeued') != APPLY_REV
+        if qs:
+            go = all(apex_apply.custom_answer(q, custom) for q in qs)
+        elif st == 'below_bar':
+            go = (i.get('fit') or 0) >= bar and (first or force)
+        elif st in ('needs_you', 'invalid'):
+            go = (first or force) and bool(re.search(r'greenhouse', text + ' ' + (att.get('url_final') or ''), re.I))
+        elif st == 'unconfirmed':                       # Greenhouse never accepted it: the emailed code was not entered
+            go = (first or force) and 'greenhouse.io' in (att.get('url_final') or '')
+        elif st in ('error', 'code'):
+            go = first or force
+        else:
+            go = False
+        if go:
+            fresh = {k: v for k, v in kit.items() if k != 'attempt'}
+            store.update_queue_item(i['id'], owner=owner, kit=dict(fresh, requeued=APPLY_REV))
+            n += 1
+    return n
 
 
 def agent_autosubmit(owner=''):
     """Submit every prepared job of the profiles that let the agent submit, up to the profile's
     daily number (its 'prepare and submit' count), one at a time. Jobs whose form needs the person
     are left ready with the reason."""
-    if not _SUBMIT_LOCK.acquire(blocking=False):
+    if AGENT_HOLD or not _SUBMIT_LOCK.acquire(blocking=False):
         return
     _OWNER.set(owner)
     try:
         for prof in store.list_profiles(owner=owner):
             if not prof.get('auto_submit'):
                 continue
-            cap = max(1, prof.get('auto_prepare') or 0)
             bar = int(prof.get('min_fit_submit') if prof.get('min_fit_submit') is not None else 55)
+            # No daily cap here: a prepared job was either one of the day's best N or approved by
+            # the person, so all of them go (one at a time).
             for item in store.list_queue(prof['id'], owner=owner, statuses=('ready',)):
-                if store.submitted_today(prof['id'], _local_today(), owner=owner) >= cap:
-                    break
                 kit = item.get('kit') or {}
                 if kit.get('attempt'):                             # tried before: it needs the person
                     continue
@@ -5617,14 +5836,27 @@ def job_agent_loop():
     send the morning digest to profiles that asked for it."""
     for owner in store.list_owners():
         store.reset_stuck_preparing(owner=owner)
+        for prof in store.list_profiles(owner=owner):     # what an earlier release stalled on goes again, once
+            try:
+                n = requeue_stalled(prof['id'], owner)
+                if n:
+                    print(f'  [agent] {prof["name"]}: {n} stalled application(s) will be tried again', flush=True)
+            except Exception as e:
+                print(f'  [agent] requeue: {e}', flush=True)
         agent_kick(owner)                         # approvals left from before a restart
     done = {}
     while True:
         try:
             today, hour = _local_today(), int(time.strftime('%H'))
+            if done.get('backup') != today:               # one consistent copy of the database a day, the last 7 kept
+                done['backup'] = today
+                try:
+                    store.backup(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'apex_files', 'backups'))
+                except Exception as e:
+                    print(f'  [backup] {e}', flush=True)
             for owner in store.list_owners():
                 _OWNER.set(owner)
-                if hour >= AGENT_HOUR and not AI_PROBLEM:
+                if hour >= AGENT_HOUR and not AI_PROBLEM and not AGENT_HOLD:
                     for prof in store.list_profiles(owner=owner, active_only=True):
                         if prof.get('last_scan') != today:
                             try:
@@ -6683,6 +6915,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {'sent': True, 'to': to}); return
             if method == 'POST' and path == '/api/agent/submit_now':
                 self._send_json(200, agent_submit_now(str(b.get('id') or ''), o)); return
+            if method == 'POST' and path == '/api/agent/code':
+                self._send_json(200, agent_enter_code(str(b.get('id') or ''), b.get('code'), o)); return
+            if method == 'GET' and path == '/api/agent/questions':
+                self._send_json(200, agent_questions(q('profile'), o)); return
+            if method == 'POST' and path == '/api/agent/questions':
+                if not isinstance(b.get('answers'), dict):
+                    raise store.StoreError('answers must be {question: answer}')
+                self._send_json(200, agent_answer(str(b.get('profile') or ''), b['answers'], o)); return
+            if method == 'POST' and path == '/api/agent/retry':
+                pid = str(b.get('profile') or '')
+                n = requeue_stalled(pid, o, force=True)
+                if n:
+                    threading.Thread(target=agent_autosubmit, args=(o,), daemon=True).start()
+                self._send_json(200, {'retrying': n}); return
             if method == 'GET' and path == '/api/agent/item':
                 self._send_json(200, {'item': store.get_queue_item(q('id'), owner=o)}); return
             if method == 'POST' and path == '/api/agent/profiles':

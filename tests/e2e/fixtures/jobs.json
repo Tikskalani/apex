@@ -1,5 +1,5 @@
 {
-  "_comment": "Saved job postings for tests (APEX_FIXTURE_JOBS). Fictional companies. With this set, no job board is contacted.",
+  "_comment": "Saved job postings for tests (APEX_FIXTURE_JOBS). Fictional companies. With this set, no job board is contacted. posted \"-5d\" means five days before today (fixed dates aged into the ghost-job filter and broke the suite).",
   "postings": [
     "Senior Data Analyst - Northwind Health. Build dashboards in Tableau and write SQL against our warehouse. Python for analysis is a plus. Partner with stakeholders on KPIs and reporting. 5+ years of data analysis experience.",
     "Data Analyst II - Contoso Retail. Own weekly reporting and dashboards. Strong SQL and Excel required. Experience with Tableau or Looker. Present findings to stakeholders. A/B testing experience preferred.",
@@ -15,10 +15,10 @@
     "Data Analyst - Blue Yonder Airlines. SQL and Excel; reporting and dashboards for operations; KPIs; data analysis of on-time performance; Python a plus."
   ],
   "jobs": [
-    {"title": "Senior Data Analyst", "company": "Northwind Health", "location": "Remote", "url": "https://jobs.example.com/northwind/1", "source": "Fixture", "posted": "2026-10-01", "snippet": "SQL, Tableau, Python. Dashboards and KPIs.", "salary": "$95,000 - $120,000"},
-    {"title": "Data Analyst II", "company": "Contoso Retail", "location": "Houston, TX", "url": "https://jobs.example.com/contoso/2", "source": "Fixture", "posted": "2026-10-03", "snippet": "Weekly reporting and dashboards. SQL and Excel.", "salary": "$80,000 - $95,000"},
-    {"title": "Senior Data Analyst", "company": "Fabrikam Logistics", "location": "Remote", "url": "https://jobs.example.com/fabrikam/3", "source": "Fixture", "posted": "2026-09-28", "snippet": "SQL, Python and dbt for shipment data.", "salary": "$110,000 - $135,000"},
-    {"title": "Data Analyst", "company": "Tailspin Toys", "location": "Austin, TX", "url": "https://jobs.example.com/tailspin/4", "source": "Fixture", "posted": "2026-10-05", "snippet": "Sales data with SQL and Python.", "salary": ""},
-    {"title": "Senior Data Analyst, Product", "company": "Adventure Works", "location": "Remote", "url": "https://jobs.example.com/adventure/5", "source": "Fixture", "posted": "2026-10-06", "snippet": "Experiment design and A/B testing.", "salary": "$120,000 - $140,000"}
+    {"title": "Senior Data Analyst", "company": "Northwind Health", "location": "Remote", "url": "https://jobs.example.com/northwind/1", "source": "Fixture", "posted": "-10d", "snippet": "SQL, Tableau, Python. Dashboards and KPIs.", "salary": "$95,000 - $120,000"},
+    {"title": "Data Analyst II", "company": "Contoso Retail", "location": "Houston, TX", "url": "https://jobs.example.com/contoso/2", "source": "Fixture", "posted": "-8d", "snippet": "Weekly reporting and dashboards. SQL and Excel.", "salary": "$80,000 - $95,000"},
+    {"title": "Senior Data Analyst", "company": "Fabrikam Logistics", "location": "Remote", "url": "https://jobs.example.com/fabrikam/3", "source": "Fixture", "posted": "-13d", "snippet": "SQL, Python and dbt for shipment data.", "salary": "$110,000 - $135,000"},
+    {"title": "Data Analyst", "company": "Tailspin Toys", "location": "Austin, TX", "url": "https://jobs.example.com/tailspin/4", "source": "Fixture", "posted": "-6d", "snippet": "Sales data with SQL and Python.", "salary": ""},
+    {"title": "Senior Data Analyst, Product", "company": "Adventure Works", "location": "Remote", "url": "https://jobs.example.com/adventure/5", "source": "Fixture", "posted": "-5d", "snippet": "Experiment design and A/B testing.", "salary": "$120,000 - $140,000"}
   ]
 }
