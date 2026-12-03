@@ -97,7 +97,7 @@ def load_config():
     # compare letters only, case-insensitively, with or without "API".
     letters = lambda k: re.sub(r'[^A-Z]', '', str(k).upper()).replace('API', '')
     norm = {letters(k): v for k, v in cfg.items() if not str(k).startswith('_')}
-    get = lambda name, env: (str(norm.get(letters(name)) or '').strip() or os.environ.get(env, '').strip())
+    get = lambda name, env: (store.unprotect(str(norm.get(letters(name)) or '').strip()) or os.environ.get(env, '').strip())
     ok, js, ak = get('OPENAI_KEY', 'OPENAI_API_KEY'), get('JSEARCH_KEY', 'JSEARCH_API_KEY'), get('ANTHROPIC_KEY', 'ANTHROPIC_API_KEY')
     global ANTHROPIC_WORKSPACE
     # Organisation-level Anthropic keys must name a workspace on every request.
@@ -111,9 +111,10 @@ def load_config():
     return '', js, ''
 
 OPENAI_KEY, JSEARCH_KEY, ANTHROPIC_KEY = load_config()
-AI_PROBLEM = '' if (OPENAI_KEY or ANTHROPIC_KEY) else (
-    'No AI key is set up yet. Copy config.example.json to config.json beside agent_server.py, '
-    'put your Anthropic key in ANTHROPIC_KEY (or an OpenAI key in OPENAI_KEY), then restart APEX.')
+STARTED_AT = time.strftime('%Y-%m-%d %H:%M')
+_NO_KEY = ('No AI key is set up yet. Paste your Anthropic key below (on your own computer), '
+           'or put it in config.json beside agent_server.py and restart APEX.')
+AI_PROBLEM = '' if (OPENAI_KEY or ANTHROPIC_KEY) else _NO_KEY
 
 
 def _model_setting(name, default):
@@ -4446,14 +4447,19 @@ def agent_scan(pid, owner=''):
                 cands.append({'title': j.get('title'), 'company': j.get('company'), 'location': j.get('location'),
                               'url': j.get('url'), 'source': j.get('source'), 'salary': j.get('salary'),
                               'posted': j.get('posted'), 'posting': posting,
-                              'fit': max(0, fit - (8 if ghost['score'] == 2 else 0)) + (3 if j.get('fresh') else 0),
+                              'fit': max(0, fit - (8 if ghost['score'] == 2 else 0)) + (3 if j.get('fresh') else 0)
+                                     + freshness(j.get('posted'), today),
                               'reasons': {'target': target, 'matched': matched, 'missing': missing,
                                           'full_posting': bool(j.get('text')), 'ghost': ghost, 'fresh': bool(j.get('fresh')),
                                           'website': (j.get('website') or '')[:200], 'publisher': j.get('publisher') or ''}})
         cands.sort(key=lambda c: (c['fit'], c['reasons']['full_posting']), reverse=True)
         top = resolve_direct(cands[:prof['daily_limit'] + 5])
-        kept = []
+        kept, no_route = [], 0
         for c in top:                                     # an aggregator-only job that the employer's board does not show
+            if (not FIXTURE_JOBS and apex_apply.is_aggregator(c['url']) and not c['reasons'].get('direct')
+                    and not c['reasons'].get('website')):
+                no_route += 1                             # nothing to apply through: proposing it only wastes a kit
+                continue
             if needs_resolving(c['url']) and not c['reasons'].get('direct'):
                 g = ghost_signals(c, sightings.get(store.job_key(c['company'], c['title'], c['url'])), today, direct_known=False)
                 c['reasons']['ghost'] = g
@@ -4463,7 +4469,7 @@ def agent_scan(pid, owner=''):
             kept.append(c)
         top = kept[:prof['daily_limit']]
         added = store.add_queue_items(pid, top, owner=owner, day=today)
-        _SCAN_STATS[pid] = {'day': today, 'found': found, 'matched': len(cands), 'added': added, 'ghosts': ghosts}
+        _SCAN_STATS[pid] = {'day': today, 'found': found, 'matched': len(cands), 'added': added, 'ghosts': ghosts, 'no_route': no_route}
         store.mark_scanned(pid, _local_today(), owner=owner)
         if snap['postings']:
             store.save_radar(pid, _local_today(), snap, owner=owner)
@@ -4473,7 +4479,8 @@ def agent_scan(pid, owner=''):
                      if i['scanned_on'] == _local_today()][:prof['auto_prepare']]
             if store.set_queue_status(fresh, 'approved', owner=owner, only_from=('proposed',)):
                 agent_kick(owner)
-        print(f'  [agent] {prof["name"]}: {found} postings, {len(cands)} fit, {ghosts} likely ghost, {added} new proposed', flush=True)
+        print(f'  [agent] {prof["name"]}: {found} postings, {len(cands)} fit, {ghosts} likely ghost, {no_route} job-board copies '
+              f'with no employer page, {added} new proposed', flush=True)
         return {'found': found, 'matched': len(cands), 'added': added, 'ghosts': ghosts}
     finally:
         with _AGENT_LOCK:
@@ -4850,6 +4857,192 @@ def application_answerer(item, prof):
     return ask
 
 
+# ── keys from the page, the mailbox, starting with Windows, the agent's status ──
+def apply_keys():
+    """Read the keys again and set everything that follows from them (the default models, whether
+    AI is ready), so a key saved from the page works without a restart."""
+    global OPENAI_KEY, JSEARCH_KEY, ANTHROPIC_KEY, AI_PROBLEM, _CLAUDE_ONLY, MODEL, MODEL_FAST, MODEL_AUDIT, MODEL_JUDGE
+    global MODEL_REVIEW, MODEL_WRITER, MODEL_CHECK, _anthropic_client
+    OPENAI_KEY, JSEARCH_KEY, ANTHROPIC_KEY = load_config()
+    AI_PROBLEM = '' if (OPENAI_KEY or ANTHROPIC_KEY) else _NO_KEY
+    _CLAUDE_ONLY = bool(ANTHROPIC_KEY) and not OPENAI_KEY
+    MODEL = _model_setting('MODEL', 'claude-opus-5-5' if _CLAUDE_ONLY else 'gpt-4o')
+    MODEL_FAST = _model_setting('MODEL_FAST', 'claude-haiku-5-5' if _CLAUDE_ONLY else MODEL)
+    MODEL_AUDIT = _model_setting('MODEL_AUDIT', MODEL)
+    MODEL_JUDGE = _model_setting('MODEL_JUDGE', MODEL_AUDIT)
+    MODEL_REVIEW = _model_setting('MODEL_REVIEW', MODEL)
+    MODEL_WRITER = _model_setting('MODEL_WRITER', 'claude-sonnet-5-5' if _CLAUDE_ONLY else MODEL)
+    MODEL_CHECK = _model_setting('MODEL_CHECK', 'claude-haiku-5-5' if _CLAUDE_ONLY else MODEL_FAST)
+    with _anthropic_lock:
+        _anthropic_client = None
+
+
+_KEY_NAMES = {'anthropic': 'ANTHROPIC_KEY', 'openai': 'OPENAI_KEY', 'jsearch': 'JSEARCH_KEY'}
+
+
+def save_keys(body):
+    """Keep API keys typed into the page: checked for shape, stored encrypted in config.json
+    (any other spelling of the same key name is replaced), then applied. Returns what is set,
+    never a key. Raises StoreError with what to fix."""
+    given = {k: re.sub(r'\s+', '', str(body.get(k) or '')) for k in _KEY_NAMES}
+    given = {k: v for k, v in given.items() if v}
+    if not given:
+        raise store.StoreError('Paste a key first.')
+    for k, v in given.items():
+        if not 20 <= len(v) <= 400 or not re.fullmatch(r'[A-Za-z0-9_\-.]+', v):
+            raise store.StoreError(f'That does not look like {"an" if k[0] in "ao" else "a"} {k.title()} key.')
+    if 'anthropic' in given and not given['anthropic'].startswith('sk-ant-'):
+        raise store.StoreError('An Anthropic key starts with sk-ant-. Copy it again from console.anthropic.com → API keys.')
+    if 'anthropic' in given and not ANTHROPIC_BASE:
+        try:                                             # a free call: rejects a wrong key before it is saved
+            import anthropic
+            anthropic.Anthropic(api_key=given['anthropic'], timeout=15, max_retries=0).models.list(limit=1)
+        except ImportError:
+            pass
+        except Exception as e:
+            if type(e).__name__ in ('AuthenticationError', 'PermissionDeniedError'):
+                raise store.StoreError('Anthropic rejected that key. Copy it again from console.anthropic.com → API keys.')
+    letters = lambda k: re.sub(r'[^A-Z]', '', str(k).upper()).replace('API', '')
+    with _CONFIG_LOCK:
+        cfg = {}
+        if os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH, encoding='utf-8') as f:
+                cfg = json.load(f)
+        for k, v in given.items():
+            name = _KEY_NAMES[k]
+            for old in [x for x in cfg if letters(x) == letters(name) and not str(x).startswith('_')]:
+                del cfg[old]
+            cfg[name] = store.protect(v)
+        _atomic_write_json(CONFIG_PATH, cfg)
+    apply_keys()
+    return {'saved': sorted(given), 'ai_ready': not AI_PROBLEM, 'jsearch': bool(JSEARCH_KEY), 'model': MODEL if not AI_PROBLEM else ''}
+
+
+def connect_mailbox(user, password, host=''):
+    """Check a mailbox both ways APEX uses it (reading: security codes and replies; sending:
+    follow-ups, digest, reports), then keep it (password encrypted). Gmail needs an App Password.
+    Returns {ok, reading, sending, error}; nothing is saved unless reading works."""
+    user, password = str(user or '').strip(), re.sub(r'\s+', '', str(password or ''))
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', user) or not password:
+        raise store.StoreError('Enter your email address and its app password.')
+    domain = user.split('@')[1].lower()
+    imap = host or {'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com', 'outlook.com': 'outlook.office365.com',
+                    'hotmail.com': 'outlook.office365.com', 'live.com': 'outlook.office365.com',
+                    'yahoo.com': 'imap.mail.yahoo.com', 'icloud.com': 'imap.mail.me.com'}.get(domain, 'imap.' + domain)
+    smtp = imap.replace('imap.', 'smtp.', 1) if imap.startswith('imap.') else {'outlook.office365.com': 'smtp.office365.com'}.get(imap, 'smtp.' + domain)
+    out = {'ok': False, 'reading': False, 'sending': False, 'error': ''}
+    try:
+        fetch_recent_emails(user, password, host=imap, days=1, limit=1)
+        out['reading'] = True
+    except InboxError as e:
+        out['error'] = str(e)
+        return out
+    try:
+        with smtplib.SMTP(smtp, 587, timeout=15) as s:
+            s.starttls(context=ssl.create_default_context())
+            s.login(user, password)
+        out['sending'] = True
+    except Exception as e:
+        out['error'] = f'Reading works; sending does not yet ({str(e)[:120]}).'
+    update_config({'SMTP_HOST': smtp, 'SMTP_PORT': 587, 'SMTP_USER': user, 'SMTP_PASS': store.protect(password),
+                   'SMTP_FROM': user, 'IMAP_HOST': imap})
+    out['ok'] = True
+    return out
+
+
+AUTOSTART_NAME = os.environ.get('APEX_AUTOSTART_NAME', 'APEX')
+_RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+
+
+def autostart_command():
+    """What Windows runs at sign-in: the launcher, with no browser and no message boxes."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    pyw = os.path.join(here, '.venv', 'Scripts', 'pythonw.exe')
+    if not os.path.exists(pyw):
+        pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+    return f'"{pyw}" "{os.path.join(here, "launch_apex.pyw")}" --no-browser --quiet'
+
+
+def autostart(enable=None):
+    """Whether APEX starts when you sign in to Windows; with enable True/False, set it first.
+    (The user's own "Run" list: no administrator rights, removable in Task Manager → Startup.)"""
+    if sys.platform != 'win32' or HOSTED:
+        return {'supported': False, 'enabled': False}
+    import winreg
+    if enable is not None:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enable:
+                winreg.SetValueEx(k, AUTOSTART_NAME, 0, winreg.REG_SZ, autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
+            winreg.QueryValueEx(k, AUTOSTART_NAME)
+        return {'supported': True, 'enabled': True}
+    except FileNotFoundError:
+        return {'supported': True, 'enabled': False}
+
+
+def agent_status(pid, owner=''):
+    """One look at whether the agent is working and what it is waiting on: for the strip at the
+    top of the Apply Queue."""
+    prof = store.get_profile(pid, owner=owner)
+    smtp = _load_smtp_config()
+    wait = {'questions': 0, 'codes': 0, 'bot_checks': 0, 'review': 0, 'other': 0}
+    asked = set()
+    today, sent_today, sent = _local_today(), 0, 0
+    for i in store.list_queue(pid, owner=owner):
+        k = i.get('kit') or {}
+        if i['status'] == 'applied':
+            sent += 1
+            sent_today += (k.get('submission') or {}).get('day') == today
+        if i['status'] != 'ready':
+            continue
+        att = k.get('attempt') or {}
+        qs = stalled_questions(att)
+        if qs:
+            asked.update(apex_apply._norm(q) for q in qs)
+        elif att.get('status') == 'code':
+            wait['codes'] += 1
+        elif att.get('status') == 'captcha':
+            wait['bot_checks'] += 1
+        elif att.get('status') == 'filled':
+            wait['review'] += 1
+        elif att:
+            wait['other'] += 1
+    wait['questions'] = len(asked)
+    return {'started': STARTED_AT, 'hold': AGENT_HOLD, 'ai_ready': not AI_PROBLEM, 'mailbox': bool(smtp['user'] and smtp['pass']),
+            'autostart': autostart(), 'auto_submit': bool(prof.get('auto_submit')), 'active': bool(prof.get('active')),
+            'last_scan': prof.get('last_scan') or '', 'scan_hour': AGENT_HOUR, 'sent_today': sent_today, 'sent': sent,
+            'waiting': wait, 'waiting_total': sum(wait.values()), 'browser': apex_apply.available()}
+
+
+def retire_unsendable(pid, owner=''):
+    """Prepared jobs nobody can apply to (a job board's copy with no employer page found) leave
+    the queue with that reason, instead of sitting in Ready for ever. Returns how many."""
+    n = 0
+    for i in store.list_queue(pid, owner=owner, statuses=('ready',)):
+        kit = i.get('kit') or {}
+        att = kit.get('attempt') or {}
+        text = ' '.join([att.get('detail') or ''] + [str(m) for m in att.get('missing') or []])
+        if att.get('status') == 'needs_you' and 'only has a copy' in text and not kit.get('direct_url'):
+            store.update_queue_item(i['id'], owner=owner, status='skipped', kit=dict(kit, attempt=dict(att, status='no_route')))
+            n += 1
+    return n
+
+
+def freshness(posted, today):
+    """Points added to a posting's fit for its age: applying in the first days is when a person
+    reads it; a posting weeks old has its shortlist. Unknown age: nothing."""
+    age = _days_ago(posted, today)
+    if age is None:
+        return 0
+    return 6 if age <= 2 else 3 if age <= 7 else 0 if age <= 21 else -6
+
+
 def profile_link(kind, value):
     """`value` when it is a link to the candidate's own profile or site, else ''. A resume that
     only says "LinkedIn" parses to https://www.linkedin.com/: that is nobody's profile and must
@@ -4953,6 +5146,9 @@ def agent_submit(qid, owner='', pdf_b64='', do_submit=None, template=''):
     elif out['status'] == 'closed':                     # nothing to apply to any more: out of the queue, reason kept
         store.update_queue_item(qid, owner=owner, status='skipped', kit=dict(kit, attempt=attempt))
         print(f'  [agent] closed: {item["title"]} at {item["company"]}', flush=True)
+    elif out['status'] == 'needs_you' and 'only has a copy' in (attempt.get('detail') or '') and not kit.get('direct_url'):
+        store.update_queue_item(qid, owner=owner, status='skipped', kit=dict(kit, attempt=dict(attempt, status='no_route')))
+        print(f'  [agent] no way to apply: {item["title"]} at {item["company"]}', flush=True)
     else:
         store.update_queue_item(qid, owner=owner, kit=dict(kit, attempt=attempt))
     return out
@@ -4975,7 +5171,7 @@ def inbox_code(company, wait=None, fetch=None):
     smtp = _load_smtp_config()
     if not (smtp['user'] and smtp['pass']) and fetch is None:
         return None
-    fetch = fetch or (lambda: fetch_recent_emails(smtp['user'], smtp['pass'], days=1, limit=12))
+    fetch = fetch or (lambda: fetch_recent_emails(smtp['user'], smtp['pass'], host=smtp.get('imap') or 'imap.gmail.com', days=1, limit=12))
     words = [w for w in re.findall(r'[a-z0-9]+', (company or '').lower()) if len(w) > 2][:3]
     end = time.time() + (_CODE_WAIT if wait is None else wait)
     while True:
@@ -5838,6 +6034,9 @@ def job_agent_loop():
         store.reset_stuck_preparing(owner=owner)
         for prof in store.list_profiles(owner=owner):     # what an earlier release stalled on goes again, once
             try:
+                gone = retire_unsendable(prof['id'], owner)
+                if gone:
+                    print(f'  [agent] {prof["name"]}: {gone} job-board cop{"y" if gone == 1 else "ies"} with no employer page left the queue', flush=True)
                 n = requeue_stalled(prof['id'], owner)
                 if n:
                     print(f'  [agent] {prof["name"]}: {n} stalled application(s) will be tried again', flush=True)
@@ -5957,8 +6156,9 @@ def _load_smtp_config():
             'host': cfg.get('SMTP_HOST', 'smtp.gmail.com'),
             'port': int(cfg.get('SMTP_PORT', 587)),
             'user': cfg.get('SMTP_USER', '').strip(),
-            'pass': cfg.get('SMTP_PASS', '').strip(),
+            'pass': store.unprotect(cfg.get('SMTP_PASS', '').strip()),
             'from': cfg.get('SMTP_FROM', '').strip() or cfg.get('SMTP_USER', '').strip(),
+            'imap': str(cfg.get('IMAP_HOST') or '').strip(),
         }
     except Exception:
         return {'host':'smtp.gmail.com','port':587,'user':'','pass':'','from':''}
@@ -6766,6 +6966,23 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, method, path, qs, body):
         b = body if isinstance(body, dict) else {}
         q = lambda k: (qs.get(k) or [''])[0]
+        if path.startswith('/api/system/'):
+            if HOSTED:
+                self._send_json(403, {'error': 'Only in your local APEX.'}); return
+            try:
+                if method == 'POST' and path == '/api/system/keys':
+                    self._send_json(200, save_keys(b)); return
+                if method == 'POST' and path == '/api/system/mailbox':
+                    self._send_json(200, connect_mailbox(b.get('user'), b.get('password'), str(b.get('host') or '').strip())); return
+                if method == 'GET' and path == '/api/system/autostart':
+                    self._send_json(200, autostart()); return
+                if method == 'POST' and path == '/api/system/autostart':
+                    self._send_json(200, autostart(bool(b.get('enabled')))); return
+            except store.StoreError as e:
+                self._send_json(400, {'error': str(e)}); return
+            except Exception as e:
+                self._send_json(500, {'error': str(e)[:300]}); return
+            self._send_json(404, {'error': 'not found'}); return
         if path.startswith('/api/clients'):
             if HOSTED:
                 self._send_json(403, {'error': 'Client workspaces are only in your local APEX.'}); return
@@ -6923,6 +7140,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(b.get('answers'), dict):
                     raise store.StoreError('answers must be {question: answer}')
                 self._send_json(200, agent_answer(str(b.get('profile') or ''), b['answers'], o)); return
+            if method == 'GET' and path == '/api/agent/status':
+                self._send_json(200, agent_status(q('profile'), o)); return
             if method == 'POST' and path == '/api/agent/retry':
                 pid = str(b.get('profile') or '')
                 n = requeue_stalled(pid, o, force=True)
@@ -7349,7 +7568,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == '/config/smtp':
             try:
                 cfg = update_config({'SMTP_HOST': (g('host') or 'smtp.gmail.com').strip(), 'SMTP_PORT': g('port'),
-                                     'SMTP_USER': (g('user') or '').strip(), 'SMTP_PASS': (g('password') or '').strip(),
+                                     'SMTP_USER': (g('user') or '').strip(), 'SMTP_PASS': store.protect((g('password') or '').strip()),
                                      'SMTP_FROM': (g('from_addr') or g('user') or '').strip()})
                 self._send_json(200, {'saved': True, 'smtp_configured': bool(cfg['SMTP_USER'] and cfg['SMTP_PASS'])})
             except Exception as e:

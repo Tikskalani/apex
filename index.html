@@ -545,7 +545,8 @@ body.focus .dock-item:not(.core), body.focus .dock-divider { display: none; }
 .btn-danger:hover { background: var(--red-soft); }
 
 /* ─── Inputs ─── */
-input[type="text"], input[type="email"], input[type="password"], input[type="date"], select, textarea {
+input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="number"], input[type="url"],
+input:not([type]), select, textarea {
   width: 100%; padding: 12px 14px;
   background: var(--bg-2); border: 1px solid var(--line-2);
   border-radius: var(--r2); color: var(--fg-0);
@@ -1395,11 +1396,14 @@ mark.blank { background: var(--acc-bg); color: var(--acc-soft); border: 1px dash
             <div class="card setup-card hidden" id="setup-card" role="region" aria-labelledby="setup-title">
               <div class="card-h"><h3 id="setup-title">Add an AI key to start</h3><span class="h-sub">one-time setup</span></div>
               <p style="color:var(--fg-1);font-size:13.5px;line-height:1.7" id="setup-problem">APEX needs an OpenAI (or Anthropic) API key before it can analyse a resume.</p>
-              <ol class="list" style="margin-top:var(--s3)">
-                <li>Copy <code>config.example.json</code> (next to <code>agent_server.py</code>) to <code>config.json</code>.</li>
-                <li>Put your key in <code>OPENAI_KEY</code> (or <code>ANTHROPIC_KEY</code> for Claude models). The instructions are in <code>config.example.json</code>.</li>
-                <li>Restart <code>python agent_server.py</code> and reload this page.</li>
-              </ol>
+              <div class="local-only" style="display:grid;gap:var(--s3);grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:var(--s3)">
+                <label>Anthropic API key <input id="key-anthropic" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"></label>
+                <label>JSearch key (optional: more job sources) <input id="key-jsearch" type="password" autocomplete="off" spellcheck="false" placeholder="from RapidAPI"></label>
+              </div>
+              <div class="local-only" style="display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;margin-top:var(--s3)">
+                <button class="btn btn-primary btn-sm" data-action="keysSave" id="keys-save">Save key and start</button>
+                <span id="keys-status" role="status" style="font-size:13px;color:var(--fg-2)">Get a key at console.anthropic.com → API keys. It is checked, then kept encrypted on this computer only.</span>
+              </div>
               <p style="color:var(--fg-2);font-size:12.5px;margin-top:var(--s3)">Live Jobs, the Tracker and exports of text you paste work without a key.</p>
             </div>
             <div class="view-eyebrow">APEX · <span id="home-ver">v—</span></div>
@@ -1817,11 +1821,12 @@ mark.blank { background: var(--acc-bg); color: var(--acc-soft); border: 1px dash
               <button class="btn btn-sm" data-action="agReport" title="This week's report for the client: applications, replies, follow-ups, what is next">Client report</button>
               <button class="btn btn-sm" data-action="agReportSend" title="Email the report">Email report</button>
             </div>
+            <div id="ag-agent" role="status" style="margin-top:var(--s3);font-size:13px"></div>
             <div id="ag-checklist" style="margin-top:var(--s3)"></div>
             <div id="ag-questions" style="margin-top:var(--s3)"></div>
             <div style="display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;margin-top:var(--s3)">
               <div id="ag-status" role="status" style="font-size:13px;color:var(--fg-2)"></div>
-              <button class="btn btn-sm" id="ag-retry" data-action="agRetry" hidden title="Apply again to the prepared jobs that stopped for a reason APEX can now get past">Retry stalled</button>
+              <button class="btn btn-sm" id="ag-retry" data-action="agRetry" style="display:none" title="Apply again to the prepared jobs that stopped for a reason APEX can now get past">Retry stalled</button>
             </div>
             <details style="margin-top:var(--s3)">
               <summary style="cursor:pointer;font-weight:600">Add jobs by link</summary>
@@ -1866,6 +1871,9 @@ mark.blank { background: var(--acc-bg); color: var(--acc-soft); border: 1px dash
                 <label>Earliest start <input data-ans="start" placeholder="Two weeks after an offer"></label>
                 <label>Street address <input data-ans="address" placeholder="123 Main St (forms ask for it)"></label>
                 <label>ZIP <input data-ans="zip" placeholder="77001"></label>
+                <label>Current or most recent job title <input data-ans="current_title" placeholder="AI Engineer"></label>
+                <label>Years of professional experience <input data-ans="years_experience" placeholder="6"></label>
+                <label>Highest education <input data-ans="education" placeholder="Bachelor's degree"></label>
                 <label>City <input data-ans="city" placeholder="Houston"></label>
                 <label>State <input data-ans="state" placeholder="Texas"></label>
                 <label>Preferred first name <input data-ans="preferred_name" placeholder="(your first name)"></label>
@@ -2368,7 +2376,7 @@ async function agLoad() {
     $('ag-profile').innerHTML = AG.profiles.map(p => `<option value="${escHtml(p.id)}"${p.id === AG.pid ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('')
       || '<option value="">No profiles yet</option>';
     $('ag-scan').disabled = !AG.pid;
-    if (!AG.profiles.length) { agEditor(null); $('ag-list').innerHTML = '<div class="empty">Create a profile to start: a name, the job titles you want, and your base resume.</div>'; return; }
+    if (!AG.profiles.length) { agentStatus(); agEditor(null); $('ag-list').innerHTML = '<div class="empty">Create a profile to start: a name, the job titles you want, and your base resume.</div>'; return; }
     await agQueue();
     agDigest(); radarLoad(); activityLoad(); checklistRender();
   } catch (e) { $('ag-status').textContent = 'Could not load the job agent: ' + e.message; }
@@ -2522,17 +2530,96 @@ function checklistRender() {
   const box = $('ag-checklist'); if (!box) return;
   const p = AG.profiles.find(x => x.id === AG.pid);
   const ans = (p && p.answers) || {};
+  const st = AG.status || {};
+  const auto = st.autostart || {};
   const steps = [
     ['Profile with a base resume', !!(p && (p.base_resume || '').length > 100), 'agEdit'],
-    ['Application answers (work authorization, sponsorship, address)', !!(ans.authorized && ans.sponsorship && ans.address), 'agEdit'],
+    ['Application answers: work authorization, sponsorship, street address, ZIP, job title, years of experience',
+     !!(ans.authorized && ans.sponsorship && ans.address && ans.zip && ans.current_title && ans.years_experience), 'agEdit'],
+    ['Mailbox connected, so APEX reads the security codes Greenhouse emails and sees replies', !!st.mailbox, 'mailbox'],
     ['Evidence vault has facts (GitHub import or notes)', (AG.vaultCount || 0) > 0, null],
     ['First scan done', !!(p && p.last_scan), 'agScan'],
     ['Apply for me is on', !!(p && p.auto_submit), 'agEdit'],
   ];
+  if (auto.supported) steps.push(['APEX starts when you sign in to Windows (otherwise it only works while you have opened it)', !!auto.enabled, 'agAutostart']);
   const done = steps.filter(s => s[1]).length;
   if (done === steps.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<details ${done < 3 ? 'open' : ''}><summary style="cursor:pointer;font-size:13px;font-weight:600">Setup checklist · ${done}/${steps.length}</summary>
-    <ul style="margin:6px 0 0 18px;font-size:13px">${steps.map(s => `<li style="color:${s[1] ? 'var(--green-soft)' : 'var(--fg-1)'}">${s[1] ? '✓' : '○'} ${escHtml(s[0])}${!s[1] && s[2] ? ` <button class="copy-btn" data-action="${s[2]}">Do it</button>` : ''}</li>`).join('')}</ul></details>`;
+  const open = box.querySelector('details') ? box.querySelector('details').open : done < steps.length - 1;
+  const mailOpen = !!box.querySelector('#mb-user');
+  const keep = mailOpen ? { u: $('mb-user').value, p: $('mb-pass').value } : null;
+  const mailbox = `<div style="display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;margin:6px 0 2px">
+      <input id="mb-user" type="email" aria-label="Your email address" placeholder="you@gmail.com" autocomplete="off" style="max-width:220px">
+      <input id="mb-pass" type="password" aria-label="App password" placeholder="16-letter app password" autocomplete="off" style="max-width:200px">
+      <button class="btn btn-primary btn-sm" data-action="agMailbox">Connect</button>
+      <span id="mb-status" style="font-size:12px;color:var(--fg-3)">Gmail: Google Account → Security → 2-Step Verification → App passwords. Kept encrypted on this computer.</span></div>`;
+  box.innerHTML = `<details ${open ? 'open' : ''}><summary style="cursor:pointer;font-size:13px;font-weight:600">Setup checklist · ${done}/${steps.length}</summary>
+    <ul style="margin:6px 0 0 18px;font-size:13px">${steps.map(s => `<li style="color:${s[1] ? 'var(--green-soft)' : 'var(--fg-1)'}">${s[1] ? '✓' : '○'} ${escHtml(s[0])}${
+      !s[1] && s[2] === 'mailbox' ? mailbox : !s[1] && s[2] ? ` <button class="copy-btn" data-action="${s[2]}">${s[2] === 'agAutostart' ? 'Turn on' : 'Do it'}</button>` : ''}</li>`).join('')}</ul></details>`;
+  if (keep && $('mb-user')) { $('mb-user').value = keep.u; $('mb-pass').value = keep.p; }
+}
+
+// ── is the agent working, and what is it waiting on ─────────────────────────
+async function agentStatus() {
+  const box = $('ag-agent');
+  if (!AG.pid) {
+    box.innerHTML = '';
+    try { AG.status = { autostart: await api('/api/system/autostart'), mailbox: !!CFG.SMTP_CONFIGURED }; } catch (e) {}
+    checklistRender(); return;
+  }
+  try {
+    const s = AG.status = await api('/api/agent/status?profile=' + encodeURIComponent(AG.pid));
+    const w = s.waiting || {};
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const waits = [w.questions ? plural(w.questions, 'question', 'questions') + ' to answer' : '', w.codes ? plural(w.codes, 'security code', 'security codes') + ' to enter' : '',
+                   w.bot_checks ? plural(w.bot_checks, 'bot check', 'bot checks') : '', w.review ? plural(w.review, 'form', 'forms') + ' to review' : ''].filter(Boolean);
+    const off = !s.ai_ready ? 'no AI key yet (Home has the setup card)' : s.hold ? 'on hold (started with APEX_AGENT_HOLD)' : !s.active ? 'the morning scan is off for this profile'
+              : !s.auto_submit ? 'Apply for me is off: it prepares, you submit' : '';
+    const dot = `<span class="tel-dot ${off ? 'warn' : 'live'}"></span>`;
+    box.innerHTML = `<div style="display:flex;gap:var(--s3);flex-wrap:wrap;align-items:center">
+      <span>${dot}<b>${off ? 'Agent limited' : 'Agent on'}</b>${off ? ': ' + escHtml(off) : ''}</span>
+      <span style="color:var(--fg-2)">scans daily after ${s.scan_hour}:00 · last scan ${escHtml(s.last_scan || 'never')} · ${plural(s.sent_today, 'application', 'applications')} sent today, ${s.sent} in all</span>
+      ${waits.length ? `<span style="color:var(--amber)"><b>Waiting on you:</b> ${escHtml(waits.join(' · '))}</span>` : (s.sent || s.last_scan) ? '<span style="color:var(--green-soft)">Nothing is waiting on you.</span>' : ''}
+      ${s.browser ? '' : '<span style="color:var(--amber)">The form filler is not installed: APEX prepares kits but cannot submit.</span>'}</div>`;
+  } catch (e) { box.innerHTML = ''; }
+  checklistRender();
+}
+
+async function agMailbox(btn) {
+  const user = $('mb-user').value.trim(), password = $('mb-pass').value.trim();
+  if (!user || !password) return toast('Enter your email address and its app password', 'err');
+  btn.disabled = true; $('mb-status').textContent = 'Checking the mailbox…';
+  try {
+    const j = await api('/api/system/mailbox', { user, password });
+    if (!j.ok) { $('mb-status').textContent = j.error || 'The mailbox refused the sign-in.'; return; }
+    toast(j.sending ? 'Mailbox connected: APEX reads security codes and replies, and can send follow-ups and your digest.' : 'Mailbox connected for reading. ' + (j.error || ''), 'ok');
+    $('mb-pass').value = '';
+    await loadConfig(); await agentStatus();
+  } catch (e) { $('mb-status').textContent = e.message; }
+  finally { btn.disabled = false; }
+}
+
+async function agAutostart(btn) {
+  btn.disabled = true;
+  try {
+    const j = await api('/api/system/autostart', { enabled: true });
+    toast(j.enabled ? 'APEX will start when you sign in to Windows. Turn it off any time in Task Manager → Startup apps.' : 'Windows did not accept it.', j.enabled ? 'ok' : 'err');
+    await agentStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
+async function keysSave(btn) {
+  const anthropic = $('key-anthropic').value.trim(), jsearch = $('key-jsearch').value.trim();
+  if (!anthropic && !jsearch) return toast('Paste your Anthropic key first', 'err');
+  btn.disabled = true; $('keys-status').textContent = 'Checking the key…';
+  try {
+    const j = await api('/api/system/keys', { anthropic, jsearch });
+    $('key-anthropic').value = ''; $('key-jsearch').value = '';
+    await loadConfig();
+    toast(j.ai_ready ? `Key saved. APEX is ready (${j.model}).` : 'Saved.', 'ok');
+    $('keys-status').textContent = j.ai_ready ? 'Saved.' : 'Saved. Add an Anthropic key to turn the AI features on.';
+  } catch (e) { $('keys-status').textContent = e.message; }
+  finally { btn.disabled = false; }
 }
 
 async function healthLoad() {
@@ -2656,8 +2743,10 @@ async function agQueue() {
     AG.items = j.items || [];
     if (j.cost) AG.cost = j.cost;
     const stalled = AG.items.filter(i => i.status === 'ready' && i.kit && i.kit.attempt && !['filled', 'captcha'].includes(i.kit.attempt.status)).length;
-    $('ag-retry').hidden = !stalled;
+    $('ag-retry').style.display = stalled ? '' : 'none';
     if (stalled !== AG.stalled) { AG.stalled = stalled; questionsLoad(); }
+    const sig = AG.items.map(i => i.status + ((i.kit && i.kit.attempt && i.kit.attempt.status) || '')).join();
+    if (sig !== AG.sig || !AG.status) { AG.sig = sig; agentStatus(); }
     const prof = AG.profiles.find(p => p.id === AG.pid) || {};
     const n = st => AG.items.filter(i => i.status === st).length;
     $('ag-status').textContent = j.scanning ? 'Scanning job boards…'
@@ -2695,6 +2784,9 @@ function agCard(i) {
     + (k.cover_letter ? `<button class="copy-btn" data-action="agCopy" data-arg="${escHtml(i.id)}" data-what="cover_letter">Copy cover letter</button>` : '')
     + `<button class="btn btn-sm" data-action="agApplied" data-arg="${escHtml(i.id)}">I submitted it</button><button class="btn btn-sm" data-action="agSkip" data-arg="${escHtml(i.id)}">Skip</button>`;
   else if (i.status === 'failed') act = `<span style="font-size:13px;color:var(--red-soft)">Could not prepare: ${escHtml(k.error || 'unknown error')}</span><button class="btn btn-sm" data-action="agApprove" data-arg="${escHtml(i.id)}">Try again</button>`;
+  else if (i.status === 'skipped' && k.attempt) act = `<span style="font-size:13px;color:var(--fg-2)">${k.attempt.status === 'closed'
+      ? escHtml(k.attempt.detail || 'The posting is closed.')
+      : 'Only a job board\'s copy of this posting was found, with no employer page to apply on. If you find the employer\'s own posting, paste its link under <b>Add jobs by link</b>.'}</span>${link}`;
   else if (i.status === 'applied') act = k.submission
       ? `<span style="font-size:13px;color:var(--green-soft)">✓ Submitted by APEX ${escHtml(k.submission.at || '')} · in the Tracker</span>${link}` + recordHtml(k.submission.record)
       : `<span style="font-size:13px;color:var(--green-soft)">Applied · in the Tracker</span>${link}`;
@@ -2731,10 +2823,11 @@ function agCard(i) {
 
 function agRender() {
   const groups = [['ready', 'Ready to apply'], ['preparing', 'Being prepared'], ['approved', 'Approved'], ['proposed', 'New matches to review'],
-                  ['failed', 'Could not prepare'], ['applied', 'Applied']];
+                  ['failed', 'Could not prepare'], ['applied', 'Applied'], ['retired', 'Closed or no way to apply']];
   const proposed = AG.items.filter(i => i.status === 'proposed').length;
   const html = groups.map(([st, label]) => {
-    const items = AG.items.filter(i => i.status === st);
+    const gone = i => i.status === 'skipped' && i.kit && i.kit.attempt && ['closed', 'no_route'].includes(i.kit.attempt.status);
+    const items = AG.items.filter(i => st === 'retired' ? gone(i) : i.status === st);
     if (!items.length) return '';
     const extra = st === 'proposed' ? `<button class="btn btn-primary btn-sm" data-action="agApproveAll">Approve all ${proposed}</button>` : '';
     return `<div class="card" style="margin-bottom:var(--s4)"><div class="card-h"><h3>${label}</h3><span class="h-sub">${items.length}</span>${extra}</div>${items.map(agCard).join('')}</div>`;
@@ -2951,6 +3044,9 @@ const ACTIONS = {
   agSkip:      el => agAct('/api/agent/skip', [el.dataset.arg], el),
   agApplied:   el => agApplied(el),
   agSubmitNow: el => agSubmitNow(el),
+  agMailbox: el => agMailbox(el),
+  agAutostart: el => agAutostart(el),
+  keysSave: el => keysSave(el),
   agCode: el => agCode(el),
   agAnswers: el => agAnswers(el),
   agRetry: el => agRetry(el),

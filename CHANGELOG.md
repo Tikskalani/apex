@@ -6,6 +6,20 @@ All notable changes to APEX. Newest first.
 
 ## Unreleased
 
+### Running without you (2026-12-03)
+
+APEX had been down for weeks at a time without anyone noticing, and every Greenhouse application waited for a pasted code. This release is about it working when nobody is tending it.
+
+- **Double-click to install and open.** `Install APEX.cmd` makes APEX's own Python environment in the project folder, installs what it needs, and puts **APEX** and **Stop APEX** on the Desktop (`launch_apex.pyw --install-shortcuts`; icon from `tools/make_icon.py`). The launcher starts the server with no console window, waits until it answers and opens the page; `apex.log` is trimmed when it passes 2 MB.
+- **The AI key is typed into the page.** The setup card on Home takes the Anthropic key (and an optional JSearch key), checks it with a free call, stores it encrypted in `config.json`, and applies it without a restart. `POST /api/system/keys`. Editing `config.json` by hand still works.
+- **Connect the mailbox in one step.** The setup checklist asks for the address and its app password, checks reading (IMAP: security codes, replies) and sending (SMTP: follow-ups, digest, reports), and keeps it. `POST /api/system/mailbox`. Gmail, Outlook, Yahoo and iCloud hosts are known; others are derived from the address.
+- **Passwords are encrypted at rest.** Site passwords APEX created (the `logins` table), the mailbox app password and keys saved from the page are encrypted with the Windows account's own key (DPAPI): a copied database or `config.json` does not give them up. Values written before this are still read.
+- **Start with Windows**, as a switch in the checklist the person turns on (their own "Run" list; no administrator rights; removable in Task Manager → Startup apps). `GET/POST /api/system/autostart`.
+- **Agent status** at the top of the Apply Queue: on or limited (and why), the scan hour, the last scan, sent today and in all, and what is waiting on the person (questions, security codes, bot checks, forms to review). `GET /api/agent/status`.
+- **The facts forms ask most** are profile answers now: current job title, years of professional experience (never used for "years with <one technology>"), highest education. With street address and ZIP they are one checklist step.
+- **No dead inventory.** A scan no longer proposes a job that exists only as a job board's copy with no employer posting or site to apply through; a prepared one that turns out that way, and the ones already sitting in Ready, leave the queue as "Closed or no way to apply" with the reason.
+- **Fresh postings first.** A posting's age moves its fit: +6 in its first two days, +3 in its first week, −6 past three weeks.
+
 ### Applications that stalled (audit of real use, 2026-11-11)
 
 On 2026-10-27 the agent prepared 83 applications and sent 3. Every stalled one was read, with the inbox as evidence, and each cause fixed:

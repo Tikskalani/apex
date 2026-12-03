@@ -423,6 +423,10 @@ The job agent (`/api/agent/*`, JSON, local only):
 | GET | `/api/agent/report` | `?profile=` | The client report as data: `{client, profile, targets, period, submitted, replies, followups, needs, upcoming, ghosts, gaps, postings, funnel, median_days_to_reply, recommendations}`; `GET /report?profile=&client=` renders it as a printable page |
 | POST | `/api/agent/report/send` | `profile`, `to` | `{"sent": true, "to"}` |
 | POST | `/api/agent/code` | `id`, `code` | The security code a site emailed (Greenhouse): typed into the application APEX left open, which is then resubmitted. Same response shape as `/api/agent/apply` |
+| GET | `/api/agent/status` | `?profile=` | `{started, hold, ai_ready, mailbox, autostart {supported, enabled}, auto_submit, active, last_scan, scan_hour, sent_today, sent, waiting {questions, codes, bot_checks, review, other}, waiting_total, browser}` |
+| POST | `/api/system/keys` | `anthropic`, `openai`, `jsearch` (any) | Local only. Checks and saves API keys (encrypted), applies them without a restart. `{saved, ai_ready, jsearch, model}`; never returns a key |
+| POST | `/api/system/mailbox` | `user`, `password` (app password), `host` (optional IMAP host) | Local only. Checks reading and sending, then saves. `{ok, reading, sending, error}` |
+| GET, POST | `/api/system/autostart` | POST: `enabled` | Local only, Windows. `{supported, enabled}`: whether APEX starts at sign-in |
 | GET | `/api/agent/questions` | `?profile=` | `{"questions": [{question, kind, options, jobs, answer}]}`: the questions prepared applications stopped on, each once, most jobs first |
 | POST | `/api/agent/questions` | `profile`, `answers` {question: answer; '' forgets} | `{"saved", "retrying"}`: kept on the profile as `answers.custom`; applications that only waited on them are sent |
 | POST | `/api/agent/retry` | `profile` | `{"retrying": n}`: applies again to prepared jobs that are not waiting on an unanswered question or a bot check |

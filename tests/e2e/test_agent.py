@@ -245,3 +245,19 @@ def test_questions_code_and_retry_routes(app, fixture_resume):
     st, j = call(app, 'POST', '/api/agent/code', {'id': 'nope', 'code': '12345678'})
     assert st == 404
     call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})
+
+
+def test_status_and_local_setup_routes(app, fixture_resume):
+    st, j = call(app, 'POST', '/api/agent/profiles', {'name': 'S', 'targets': 'Data Analyst', 'base_resume': fixture_resume, 'active': False,
+                                                      'answers': {'current_title': 'Analyst', 'years_experience': '6', 'zip': '77001'}})
+    assert st == 200 and j['profile']['answers'] == {'zip': '77001', 'current_title': 'Analyst', 'years_experience': '6'}
+    pid = j['profile']['id']
+    st, s = call(app, 'GET', '/api/agent/status?profile=' + pid)
+    assert st == 200 and s['waiting_total'] == 0 and s['ai_ready'] is True and s['sent'] == 0 and 'autostart' in s
+    st, j = call(app, 'POST', '/api/system/keys', {'anthropic': 'nope'})
+    assert st == 400 and 'does not look like' in j['error']
+    st, j = call(app, 'POST', '/api/system/mailbox', {'user': 'not-an-address', 'password': 'x'})
+    assert st == 400
+    st, j = call(app, 'GET', '/api/system/autostart')
+    assert st == 200 and set(j) == {'supported', 'enabled'}
+    call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})

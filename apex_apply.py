@@ -43,7 +43,7 @@ DEFAULT_ANSWERS = {
     'hear': 'Job board', 'former': 'No', 'restrictions': 'No', 'adult': 'Yes',
     'country': 'United States', 'city': '', 'state': '', 'zip': '', 'address': '', 'preferred_name': '', 'pronouns': '',
     'gender': '', 'race': '', 'hispanic': '', 'veteran': '', 'disability': '', 'orientation': '', 'transgender': '',
-    'us_person': '', 'clearance': '', 'gov_employee': '',
+    'us_person': '', 'clearance': '', 'gov_employee': '', 'current_title': '', 'years_experience': '', 'education': '',
 }
 
 
@@ -403,6 +403,11 @@ _RULES = [
     (r'linkedin', 'linkedin'), (r'github', 'github'), (r'website|portfolio|personal site', 'website'),
     (r'(?:current|recent)\W.{0,25}(?:company|employer)|(?:company|employer) name', 'company'),
     (r'(?:current|recent)\W.{0,25}(?:job )?title|job title', 'title'),
+    # total years only: "years of experience with Kubernetes" is a different question and is left for the person
+    (r'years of (?:professional |relevant |total |overall |work |full-time )*(?:work )?experience'
+     r'(?: do you have)?(?: as an? (?:software|ai|ml|machine learning|data|full[- ]?stack|backend|front[- ]?end) (?:engineer|developer|scientist))?'
+     r'\W*$', 'years_experience'),
+    (r'highest (?:level of )?(?:education|degree)|level of education', 'education'),
     (r'consent|i agree|agree to|acknowledg|privacy|certif|attest|by (?:selecting|checking|submitting)|accurate and complete|terms and conditions', 'consent'),
     (r'accommodat', 'skip'), (r'^attach$|cover letter|resume|^cv\b', 'skip'),
 ]
@@ -546,7 +551,7 @@ def decide(q, answers, contact, ask=None):
     first, last = split_name(contact.get('name'))
     contact_keys = {'phone': contact.get('phone'), 'email': contact.get('email'), 'first_name': first, 'last_name': last,
                     'full_name': ' '.join(filter(None, [first, last])), 'linkedin': contact.get('linkedin'), 'github': contact.get('github'), 'website': contact.get('website'),
-                    'company': contact.get('company'), 'title': contact.get('title'),
+                    'company': contact.get('company'), 'title': contact.get('title') or a.get('current_title'),
                     'city': (f"{city}, {a['state']}" if a['state'] and kind in ('text', 'textarea') and not re.match(r'\s*city\b', label, re.I)
                              else city) or contact.get('location'),
                     'preferred_name': a['preferred_name'] or (contact.get('name') or '').split(' ')[0]}

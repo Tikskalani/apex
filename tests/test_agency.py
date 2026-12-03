@@ -1,6 +1,7 @@
 """Agency-grade controls: the audit record of what was sent, review before submit, the quality bar,
 the activity log and the client report."""
 import json
+import sys
 
 import pytest
 
@@ -168,3 +169,91 @@ def test_activity_log_and_client_report(server, db, monkeypatch):
     assert 'job search report' in html and 'Acme' in html and 'Held' in html and 'Waiting on the client' in html
     with pytest.raises(st.StoreError):
         server.client_report_data(pid='nope')
+
+
+# ── running unattended: keys from the page, secrets at rest, status, dead jobs, freshness ──
+
+def test_passwords_are_encrypted_at_rest_and_read_back(server, db):
+    import sqlite3
+    import sys
+    st = db
+    secret = 'Tr0ub4dor-and-3'
+    assert st.unprotect(st.protect(secret)) == secret and st.unprotect('plain text from before') == 'plain text from before'
+    assert st.protect('') == '' and st.unprotect('dpapi:not-base64!') == ''
+    st.save_login('acme.wd5.myworkdayjobs.com', 'jo@example.com', secret)
+    assert st.logins()['acme.wd5.myworkdayjobs.com'] == {'email': 'jo@example.com', 'password': secret}
+    assert st.reveal_login('acme.wd5.myworkdayjobs.com')['password'] == secret
+    raw = sqlite3.connect(st.db_path()).execute('select password from logins').fetchone()[0]
+    if sys.platform == 'win32':
+        assert raw.startswith('dpapi:') and secret not in raw, 'the database does not hold the password in the clear'
+
+
+def test_keys_typed_into_the_page_are_checked_saved_encrypted_and_applied(server, monkeypatch):
+    import json
+    import os
+    monkeypatch.setattr(server, 'ANTHROPIC_BASE', 'http://127.0.0.1:9')      # no call to Anthropic from a test
+    for bad, why in (({}, 'Paste a key first'), ({'anthropic': 'short'}, 'does not look like'),
+                     ({'anthropic': 'sk-proj-' + 'a' * 40}, 'starts with sk-ant-'), ({'jsearch': 'has spaces in it' + '!' * 20}, 'does not look like')):
+        with pytest.raises(server.store.StoreError, match=why):
+            server.save_keys(bad)
+    assert not os.path.exists(server.CONFIG_PATH), 'a rejected key writes nothing'
+    try:
+        with open(server.CONFIG_PATH, 'w', encoding='utf-8') as f:
+            json.dump({'Anthropic_API_KEy': 'sk-ant-old' + 'x' * 30, 'SMTP_HOST': 'smtp.gmail.com'}, f)
+        key = 'sk-ant-api03-' + 'k' * 60
+        r = server.save_keys({'anthropic': '  ' + key + '\n'})
+        assert r == {'saved': ['anthropic'], 'ai_ready': True, 'jsearch': False, 'model': 'claude-opus-5-5'}
+        cfg = json.load(open(server.CONFIG_PATH, encoding='utf-8'))
+        assert set(cfg) == {'ANTHROPIC_KEY', 'SMTP_HOST'}, 'the other spelling of the key name is replaced, the rest kept'
+        assert server.store.unprotect(cfg['ANTHROPIC_KEY']) == key and key not in json.dumps(r)
+        if sys.platform == 'win32':
+            assert key not in open(server.CONFIG_PATH, encoding='utf-8').read()
+        assert server.ANTHROPIC_KEY == key and server.AI_PROBLEM == '' and server.MODEL_CHECK == 'claude-haiku-5-5', 'applied without a restart'
+    finally:
+        if os.path.exists(server.CONFIG_PATH):
+            os.remove(server.CONFIG_PATH)
+        server.apply_keys()
+    assert server.AI_PROBLEM and 'Paste your Anthropic key' in server.AI_PROBLEM
+
+
+def test_starting_with_windows_is_the_users_own_run_entry(server, monkeypatch):
+    cmd = server.autostart_command()
+    assert 'launch_apex.pyw" --no-browser --quiet' in cmd and 'pythonw.exe' in cmd
+    monkeypatch.setattr(server, 'HOSTED', True)
+    assert server.autostart(True) == {'supported': False, 'enabled': False}, 'never on a hosted server'
+    monkeypatch.setattr(server, 'HOSTED', False)
+    if sys.platform != 'win32':
+        assert server.autostart() == {'supported': False, 'enabled': False}
+        return
+    monkeypatch.setattr(server, 'AUTOSTART_NAME', 'APEX-pytest')
+    try:
+        assert server.autostart(True) == {'supported': True, 'enabled': True}
+    finally:
+        assert server.autostart(False) == {'supported': True, 'enabled': False}
+
+
+def test_status_counts_what_waits_and_dead_jobs_leave_the_queue(server, db):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    q = 'What is the zip code of your primary residence?*'
+    _ready_item(st, pid, 'Q1', 80, attempt={'status': 'needs_you', 'missing': [q], 'detail': ''})
+    _ready_item(st, pid, 'Q2', 80, attempt={'status': 'invalid', 'missing': [q, 'AI Policy for Interviewers*'], 'detail': 'x'})
+    _ready_item(st, pid, 'Code', 80, attempt={'status': 'code', 'missing': [], 'detail': 'emailed'})
+    _ready_item(st, pid, 'Bot', 80, attempt={'status': 'captcha', 'missing': [], 'detail': ''})
+    copy = _ready_item(st, pid, 'Copy', 80, attempt={'status': 'needs_you', 'missing': ['jobleads.com only has a copy of this posting and no link'],
+                                                     'detail': 'jobleads.com only has a copy of this posting and no link'})
+    s = server.agent_status(pid)
+    assert s['waiting'] == {'questions': 2, 'codes': 1, 'bot_checks': 1, 'review': 0, 'other': 1} and s['waiting_total'] == 5
+    assert s['auto_submit'] is True and s['sent'] == 0 and s['mailbox'] is False and s['started']
+    assert server.retire_unsendable(pid) == 1 and server.retire_unsendable(pid) == 0
+    gone = st.get_queue_item(copy)
+    assert gone['status'] == 'skipped' and gone['kit']['attempt']['status'] == 'no_route'
+    assert server.agent_status(pid)['waiting']['other'] == 0
+
+
+def test_fresh_postings_rank_higher_and_old_ones_lower(server):
+    from datetime import date, timedelta
+    today = date(2026, 12, 3)
+    ago = lambda n: (today - timedelta(days=n)).isoformat()
+    f = lambda n: server.freshness(ago(n), today.isoformat())
+    assert (f(0), f(2), f(5), f(14), f(30)) == (6, 6, 3, 0, -6) and server.freshness('', today.isoformat()) == 0

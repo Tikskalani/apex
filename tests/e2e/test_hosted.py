@@ -238,3 +238,11 @@ def test_client_workspaces_are_local_only_and_the_header_is_ignored_online(hoste
 def test_the_client_report_is_local_only(hosted):
     st, _, j = req(hosted, 'GET', '/report', headers={'Cookie': login(hosted)})
     assert st == 403
+
+
+def test_setup_routes_are_local_only(hosted):
+    cookie = login(hosted)
+    for method, path, body in (('POST', '/api/system/keys', {'anthropic': 'sk-ant-' + 'a' * 40}), ('GET', '/api/system/autostart', None),
+                               ('POST', '/api/system/autostart', {'enabled': True}), ('POST', '/api/system/mailbox', {'user': 'a@b.co', 'password': 'x'})):
+        st, _, j = req(hosted, method, path, body, headers={'Cookie': cookie})
+        assert st == 403, (path, st, j)

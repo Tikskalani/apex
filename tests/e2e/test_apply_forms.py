@@ -155,6 +155,20 @@ def test_company_career_pages_open_the_greenhouse_form():
     assert apex_apply.greenhouse_embed('https://acme.example/jobs/1', 'Acme', lambda s, j: True) == ''
 
 
+def test_the_facts_forms_ask_most_come_from_the_profile():
+    q = lambda label, kind='text', options=(): {'label': label, 'kind': kind, 'options': list(options), 'required': True}
+    a = {'years_experience': '6', 'current_title': 'AI Engineer', 'education': "Bachelor's degree"}
+    assert apex_apply.decide(q('How many years of experience do you have as a software engineer? *'), a, CONTACT) == '6'
+    assert apex_apply.decide(q('Years of professional experience'), a, CONTACT) == '6'
+    assert apex_apply.decide(q('How many years of experience do you have with Kubernetes?'), a, CONTACT) is None, \
+        'total years never answers a question about one technology'
+    assert apex_apply.decide(q('What is your current or most recent job title?*'), a, CONTACT) == 'AI Engineer'
+    assert apex_apply.decide(q('Current/Most Recent Job Title'), a, dict(CONTACT, title='Founder')) == 'Founder', 'the resume wins when it has one'
+    edu = q('Highest level of education', 'select', ["High school", "Bachelor's degree", "Master's degree"])
+    assert apex_apply.decide(edu, a, CONTACT) == "Bachelor's degree"
+    assert apex_apply.decide(q('How many years of experience do you have as a software engineer? *'), {}, CONTACT) is None
+
+
 def test_answers_given_once_and_questions_that_only_sound_alike():
     hear = {'label': 'Have you built with Temporal? If so, would love to hear about it', 'kind': 'text', 'options': [], 'required': True}
     assert apex_apply.decide(hear, {}, CONTACT) is None, '"love to hear about it" is not "how did you hear about us"'

@@ -24,6 +24,10 @@ Answering those questions is where most of the gain comes from: on five tech ben
 
 ## Quick start
 
+**Windows, no terminal:** double-click **`Install APEX.cmd`** once. It sets APEX up inside this folder, puts **APEX** and **Stop APEX** on your Desktop and opens the page. From then on, double-click **APEX**. Paste your Anthropic key into the setup card on Home; the Apply Queue's setup checklist walks through the rest (resume, answers, mailbox, starting with Windows).
+
+**From a terminal:**
+
 ```powershell
 pip install -r requirements.txt      # one package: the Anthropic SDK
 python agent_server.py
@@ -31,14 +35,7 @@ python agent_server.py
 
 Then open **http://localhost:7842/**. Don't open `index.html` from disk: the page must come from the server.
 
-The server starts without a key. Until you add one, the page shows a setup card and AI features stay off. To add one:
-
-```powershell
-copy config.example.json config.json
-notepad config.json                  # ANTHROPIC_KEY (or OPENAI_KEY); JSEARCH_KEY optional
-```
-
-then restart the server. Requires Python 3.10+ (3.12 recommended).
+The server starts without a key. Until you add one, the page shows a setup card: paste the key there, or put it in `config.json` (copy `config.example.json`; `ANTHROPIC_KEY` or `OPENAI_KEY`, `JSEARCH_KEY` optional) and restart. Requires Python 3.10+ (3.12 recommended).
 
 ---
 

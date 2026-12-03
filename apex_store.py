@@ -19,6 +19,8 @@ import re
 import os
 import sqlite3
 import uuid
+import base64
+import sys
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
@@ -988,7 +990,8 @@ def queue_posting_for_application(app_id, *, owner=''):
 
 ANSWER_KEYS = ('authorized', 'sponsorship', 'relocate', 'salary', 'start', 'hear', 'former', 'restrictions', 'adult',
                'country', 'city', 'state', 'zip', 'address', 'preferred_name', 'pronouns', 'gender', 'race', 'hispanic',
-               'veteran', 'disability', 'orientation', 'transgender', 'us_person', 'clearance', 'gov_employee')
+               'veteran', 'disability', 'orientation', 'transgender', 'us_person', 'clearance', 'gov_employee',
+               'current_title', 'years_experience', 'education')
 
 
 MAX_CUSTOM_ANSWERS = 300
@@ -1054,14 +1057,62 @@ def save_login(host, email, password, *, owner=''):
     host = _text(host, 'host', 200, required=True).lower()
     with _db() as conn:
         conn.execute('INSERT OR REPLACE INTO logins (owner, host, email, password, created_at) VALUES (?,?,?,?,?)',
-                     (owner, host, _text(email, 'email', 200, required=True), str(password or '')[:200], _now()))
+                     (owner, host, _text(email, 'email', 200, required=True), protect(str(password or '')[:200]), _now()))
+
+
+# ── secrets at rest ──────────────────────────────────────────────────────────
+# Site passwords APEX made and the mailbox app password are kept encrypted with the Windows
+# account's own key (DPAPI): the database or config.json copied to another account or machine
+# does not give them up. Elsewhere (Linux, macOS: the hosted demo and CI, which keep none) the
+# text is stored as it is. A value without the prefix is plain text from before this existed.
+_DPAPI = 'dpapi:'
+
+
+def _dpapi(data, encrypt):
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = Blob(len(data), buf), Blob()
+    fn = ctypes.windll.crypt32.CryptProtectData if encrypt else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError('DPAPI call failed')
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def protect(text):
+    """`text` encrypted for this Windows account ('dpapi:…'); unchanged where DPAPI is not available."""
+    text = str(text or '')
+    if not text or text.startswith(_DPAPI) or sys.platform != 'win32':
+        return text
+    try:
+        return _DPAPI + base64.b64encode(_dpapi(text.encode('utf-8'), True)).decode('ascii')
+    except Exception:
+        return text
+
+
+def unprotect(text):
+    """The plain text of a protected value; a plain value as it is; '' when it cannot be read
+    (the file came from another account)."""
+    text = str(text or '')
+    if not text.startswith(_DPAPI):
+        return text
+    try:
+        return _dpapi(base64.b64decode(text[len(_DPAPI):]), False).decode('utf-8')
+    except Exception:
+        return ''
 
 
 def logins(*, owner=''):
     """{host: {email, password}} for the browser flow. Never sent to the page in full."""
     with _db() as conn:
         rows = conn.execute('SELECT host, email, password FROM logins WHERE owner = ?', (owner,)).fetchall()
-    return {r['host']: {'email': r['email'], 'password': r['password']} for r in rows}
+    return {r['host']: {'email': r['email'], 'password': unprotect(r['password'])} for r in rows}
 
 
 def list_logins(*, owner=''):
@@ -1076,7 +1127,7 @@ def reveal_login(host, *, owner=''):
         r = conn.execute('SELECT email, password FROM logins WHERE owner = ? AND host = ?', (owner, str(host or '').lower())).fetchone()
     if not r:
         raise StoreError('sign-in not found for that site')
-    return dict(r)
+    return {'email': r['email'], 'password': unprotect(r['password'])}
 
 
 def delete_login(host, *, owner=''):
