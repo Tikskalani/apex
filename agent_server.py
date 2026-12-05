@@ -4672,20 +4672,28 @@ def profile_base(prof, owner='', log=lambda m: None):
     return base
 
 
-_BASE_LOCK = threading.Lock()           # one worker builds a profile's base and parts; the others wait and reuse them
+_BASE_LOCKS = {}                        # (owner, profile id) -> lock: one worker builds that profile's parts,
+_BASE_LOCKS_GUARD = threading.Lock()    # the others for the same profile wait and reuse them; other profiles go on
+
+
+def _base_lock(owner, pid):
+    with _BASE_LOCKS_GUARD:                # held only to look the lock up, never across model work
+        return _BASE_LOCKS.setdefault((owner, pid), threading.Lock())
 
 
 def lean_parts(prof, owner='', log=lambda m: None):
     """What the lean tier makes ONCE per resume and then reuses for every job: the optimized
     base (profile_base, on MODEL), its sections for the PDF, and a fact-checked cover letter
     for the profile's first target that names no company. -> (base, struct, letter)."""
-    with _BASE_LOCK:
+    with _base_lock(owner, prof['id']):
         prof = store.get_profile(prof['id'], owner=owner)
         base = profile_base(prof, owner, log)
         key = base_key(prof)
         parts = prof.get('base_parts') or {}
-        if parts.get('key') == key and parts.get('struct'):
-            return base, parts['struct'], parts.get('letter') or ''
+        # Made already for this base. A build whose section parse failed is kept too and tried
+        # again only on another day, so a failure is not paid for again by every job.
+        if parts.get('key') == key and (parts.get('struct') or parts.get('tried') == _local_today()):
+            return base, parts.get('struct') or None, parts.get('letter') or ''
         title = (prof.get('targets') or ['the role'])[0]
         token = _TIER.set('economy')
         try:
@@ -4699,9 +4707,9 @@ def lean_parts(prof, owner='', log=lambda m: None):
                 letter = ''
         finally:
             _TIER.reset(token)
-        if struct:
-            store.set_profile_parts(prof['id'], {'key': key, 'struct': struct, 'letter': letter}, owner=owner)
-        log(f'  ✓ Lean parts made once: sections for the PDF{", a cover letter" if letter else ""}')
+        store.set_profile_parts(prof['id'], {'key': key, 'struct': struct, 'letter': letter, 'tried': _local_today()}, owner=owner)
+        log(f'  ✓ Lean parts made once: sections for the PDF{", a cover letter" if letter else ""}' if struct
+            else '  ⚠ The resume could not be split into sections today; applications use its text as it is')
         return base, struct, letter
 
 

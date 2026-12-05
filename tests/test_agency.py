@@ -326,3 +326,21 @@ def test_a_generic_answer_is_written_once_and_reused(server, db, monkeypatch):
     assert list(bank) == ['describe a project you are proud of']
     st.save_profile({'id': pid, 'name': 'Me', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'answers': {'authorized': 'Yes'}})
     assert st.get_profile(pid)['answers']['bank'] == bank, 'saving the profile keeps the bank'
+
+
+def test_lean_parts_are_built_once_even_when_the_parse_fails_and_per_profile(server, db, monkeypatch):
+    st = db
+    a = st.save_profile({'name': 'A', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'tier': 'lean'})
+    b = st.save_profile({'name': 'B', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME + '- More\n', 'tier': 'lean'})
+    calls = {'parse': 0, 'letter': 0}
+    monkeypatch.setattr(server, 'profile_base', lambda prof, owner='', log=None: prof['base_resume'])
+    monkeypatch.setattr(server, 'parse_resume_struct', lambda text, model=None: calls.__setitem__('parse', calls['parse'] + 1) or (_ for _ in ()).throw(ValueError('bad json')))
+    monkeypatch.setattr(server, 'cover_letter', lambda *x, **k: calls.__setitem__('letter', calls['letter'] + 1) or {'letter': 'L', 'withheld': []})
+    for _ in range(3):
+        base, struct, letter = server.lean_parts(a)
+        assert struct is None and letter == 'L'
+    assert calls == {'parse': 1, 'letter': 1}, 'a failed parse is not paid for again by every job'
+    assert server._base_lock('', a['id']) is server._base_lock('', a['id']) and server._base_lock('', a['id']) is not server._base_lock('', b['id'])
+    with server._base_lock('', a['id']):                 # one profile building does not block another
+        assert server._base_lock('', b['id']).acquire(timeout=1)
+        server._base_lock('', b['id']).release()
