@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS profiles (       -- one per person the job agent sear
     tier         TEXT NOT NULL DEFAULT 'economy', -- economy (base optimized once, cheap per-job alignment) | best
     base_tailored TEXT NOT NULL DEFAULT '',    -- the base resume after the full pipeline (economy tier)
     base_key     TEXT NOT NULL DEFAULT '',     -- hash of what base_tailored was made from; stale when it differs
+    base_parts   TEXT NOT NULL DEFAULT '{}',   -- lean tier: {key, struct, letter} made once from base_tailored
     active       INTEGER NOT NULL DEFAULT 1,   -- scanned every morning
     last_scan    TEXT,                         -- YYYY-MM-DD (local) of the last scan
     created_at   TEXT NOT NULL,
@@ -263,6 +264,8 @@ def init():
             conn.execute("ALTER TABLE profiles ADD COLUMN tier TEXT NOT NULL DEFAULT 'economy'")
             conn.execute("ALTER TABLE profiles ADD COLUMN base_tailored TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE profiles ADD COLUMN base_key TEXT NOT NULL DEFAULT ''")
+        if not any(r['name'] == 'base_parts' for r in conn.execute("SELECT name FROM pragma_table_info('profiles')")):
+            conn.execute("ALTER TABLE profiles ADD COLUMN base_parts TEXT NOT NULL DEFAULT '{}'")
         if not any(r['name'] == 'contact_email' for r in conn.execute("SELECT name FROM pragma_table_info('applications')")):
             conn.execute("ALTER TABLE applications ADD COLUMN contact_email TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE applications ADD COLUMN contact_name TEXT NOT NULL DEFAULT ''")
@@ -678,10 +681,14 @@ def _profile_row(r):
     d['tier'] = d.get('tier') if d.get('tier') in TIERS else 'economy'
     d['base_tailored'] = d.get('base_tailored') or ''
     d['base_key'] = d.get('base_key') or ''
+    try:
+        d['base_parts'] = json.loads(d.get('base_parts') or '{}') or {}
+    except ValueError:
+        d['base_parts'] = {}
     return d
 
 
-TIERS = ('economy', 'best')
+TIERS = ('economy', 'best', 'lean')
 
 
 def _int(v, field, lo, hi, default):
@@ -703,9 +710,9 @@ def save_profile(data, *, owner=''):
            'targets': json.dumps(targets, ensure_ascii=False),
            'location': _text(data.get('location'), 'location', 120),
            'remote_ok': 1 if data.get('remote_ok', True) not in (False, 0, '0', 'false') else 0,
-           'daily_limit': _int(data.get('daily_limit'), 'daily limit', 1, 50, 30),
+           'daily_limit': _int(data.get('daily_limit'), 'daily limit', 1, 200, 30),
            'min_fit': _int(data.get('min_fit'), 'minimum fit', 0, 90, 35),
-           'auto_prepare': _int(data.get('auto_prepare'), 'prepared automatically', 0, 20, 5),
+           'auto_prepare': _int(data.get('auto_prepare'), 'prepared automatically', 0, 200, 5),
            'active': 1 if data.get('active', True) not in (False, 0, '0', 'false') else 0,
            'auto_submit': 1 if data.get('auto_submit') not in (None, False, 0, '0', 'false', '') else 0,
            'answers': None,                               # set below: the saved custom answers are kept
@@ -722,9 +729,10 @@ def save_profile(data, *, owner=''):
         pid = str(data.get('id') or '')
         row = conn.execute('SELECT id, answers FROM profiles WHERE id = ? AND owner = ?', (pid, owner)).fetchone() if pid else None
         given = data.get('answers') if isinstance(data.get('answers'), dict) else {}
-        if row and 'custom' not in given:
+        if row:                                           # what the editor does not send is kept
             try:
-                given = dict(given, custom=(json.loads(row['answers'] or '{}') or {}).get('custom') or {})
+                old = json.loads(row['answers'] or '{}') or {}
+                given = dict(given, **{k: old[k] for k in ('custom', 'bank') if k not in given and old.get(k)})
             except ValueError:
                 pass
         rec['answers'] = json.dumps(_answers(given), ensure_ascii=False)
@@ -748,6 +756,13 @@ def save_profile(data, *, owner=''):
                          ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                          (pid, owner, *vals, now, now))
     return get_profile(pid, owner=owner)
+
+
+def set_profile_parts(pid, parts, *, owner=''):
+    """Keep what the lean tier makes once from a profile's base: {key, struct, letter}."""
+    with _db(immediate=True) as conn:
+        conn.execute('UPDATE profiles SET base_parts = ? WHERE id = ? AND owner = ?',
+                     (json.dumps(parts or {}, ensure_ascii=False)[:MAX_TEXT], pid, owner))
 
 
 def set_profile_base(pid, key, text, *, owner=''):
@@ -1007,6 +1022,10 @@ def _answers(v):
               if str(q).strip() and str(a or '').strip()}
     if custom:
         out['custom'] = custom
+    bank = v.get('bank') if isinstance(v.get('bank'), dict) else {}      # fact-checked answers APEX wrote, reused
+    bank = {str(q)[:300]: str(a).strip()[:1500] for q, a in list(bank.items())[-MAX_CUSTOM_ANSWERS:] if str(q).strip() and str(a or '').strip()}
+    if bank:
+        out['bank'] = bank
     return out
 
 

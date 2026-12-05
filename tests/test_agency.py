@@ -257,3 +257,72 @@ def test_fresh_postings_rank_higher_and_old_ones_lower(server):
     ago = lambda n: (today - timedelta(days=n)).isoformat()
     f = lambda n: server.freshness(ago(n), today.isoformat())
     assert (f(0), f(2), f(5), f(14), f(30)) == (6, 6, 3, 0, -6) and server.freshness('', today.isoformat()) == 0
+
+
+# ── the lean tier: one-time parts, then no model call per job ─────────────────
+LEAN_RESUME = """Jo Rivera
+jo@example.com | 555-0100
+
+SKILLS
+Languages: Python, SQL, TypeScript
+
+EXPERIENCE
+Engineer, Acme (2020 - 2024)
+- Built weekly revenue reporting in SQL for the finance team
+"""
+
+
+def test_a_lean_kit_makes_no_model_call(server, db, monkeypatch):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'tier': 'lean', 'auto_prepare': 150, 'daily_limit': 200})['id']
+    prof = st.get_profile(pid)
+    assert (prof['tier'], prof['auto_prepare'], prof['daily_limit']) == ('lean', 150, 200)
+    struct = {'name': 'Jo Rivera', 'email': 'jo@example.com', 'skills': {'groups': [{'label': 'Languages', 'items': ['Python', 'SQL', 'TypeScript']}],
+                                                                        'technical': ['Python', 'TypeScript']}}
+    built = []
+    monkeypatch.setattr(server, 'lean_parts', lambda prof, owner='', log=None: built.append(1) or (LEAN_RESUME, struct, 'I build reporting in SQL.'))
+    monkeypatch.setattr(server, 'gpt', lambda *a, **k: (_ for _ in ()).throw(AssertionError('a lean kit must not call a model')))
+    st.add_queue_items(pid, [{'title': 'AI Engineer', 'company': 'Acme', 'url': 'https://jobs.ashbyhq.com/acme/1', 'fit': 80,
+                              'posting': 'We want TypeScript first, then SQL. Kubernetes too. ' * 12, 'reasons': {'missing': ['Kubernetes']}}])
+    item = st.get_queue_item(st.list_queue(pid)[0]['id'])
+    kit = server.agent_prepare(item)
+    assert (kit['tier'], kit['cost_usd'], kit['calls']) == ('lean', 0.0, 0) and built == [1]
+    assert 'Languages: SQL, TypeScript, Python' in kit['resume'] and 'Kubernetes' not in kit['resume']
+    assert kit['struct']['skills']['groups'][0]['items'] == ['SQL', 'TypeScript', 'Python'] and kit['struct']['skills']['technical'] == ['TypeScript', 'Python']
+    assert struct['skills']['groups'][0]['items'] == ['Python', 'SQL', 'TypeScript'], 'the stored parts are not changed in place'
+    assert kit['cover_letter'] == 'Re: AI Engineer, Acme\n\nI build reporting in SQL.' and kit['gaps'] == ['Kubernetes'] and kit['changes'] == 1
+    assert server.cost_per_job(prof) == {'usd': 0.005, 'measured': 0, 'tier': 'lean'}
+
+
+def test_lean_routes_everything_to_the_check_model(server, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server, '_claude', lambda model, *a, **k: calls.append(model) or '{}')
+    monkeypatch.setattr(server, 'MODEL_CHECK', 'claude-haiku-5-5')
+    token = server._TIER.set('lean')
+    try:
+        server.gpt('You answer.', 'x')
+        server.engine_llm(server.engine.VERIFY_SYSTEM, 'x')
+        server.engine_llm(server.engine.REPAIR_SYSTEM, 'x')
+    finally:
+        server._TIER.reset(token)
+    assert calls == ['claude-haiku-5-5'] * 3
+
+
+def test_a_generic_answer_is_written_once_and_reused(server, db, monkeypatch):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'tier': 'lean'})['id']
+    item = {'title': 'AI Engineer', 'company': 'Acme', 'posting': 'p', 'kit': {'resume': LEAN_RESUME}}
+    asked = []
+    monkeypatch.setattr(server, 'gpt', lambda system, user, **k: asked.append(user[-60:]) or 'I built weekly revenue reporting in SQL.')
+    monkeypatch.setattr(server, 'fact_checked', lambda items, *a, **k: ({'a': items['a']['text']}, {}))
+    ask = server.application_answerer(item, st.get_profile(pid))
+    assert ask('Describe a project you are proud of.', []) == 'I built weekly revenue reporting in SQL.' and len(asked) == 1
+    assert ask('Describe a project you are proud of', []) == 'I built weekly revenue reporting in SQL.' and len(asked) == 1, 'same question: no second call'
+    again = server.application_answerer(dict(item, company='Globex'), st.get_profile(pid))
+    assert again('Describe a project you are proud of.', []) and len(asked) == 1, 'another application reuses it'
+    assert ask('Why do you want to work at Acme?', []) and len(asked) == 2
+    assert ask('Why do you want to work at Acme?', []) and len(asked) == 3, 'a question about this company is never reused'
+    bank = st.get_profile(pid)['answers']['bank']
+    assert list(bank) == ['describe a project you are proud of']
+    st.save_profile({'id': pid, 'name': 'Me', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'answers': {'authorized': 'Yes'}})
+    assert st.get_profile(pid)['answers']['bank'] == bank, 'saving the profile keeps the bank'

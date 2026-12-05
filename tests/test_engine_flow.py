@@ -263,3 +263,37 @@ def test_no_judge_when_no_edit_survived():
     r = E.align(llm, MARCUS, TARGET)
     assert r['changes'] == [] and r['score'] is None
     assert E.JUDGE_SYSTEM not in [s for s, _ in llm.prompts], 'two identical texts are not worth two calls'
+
+
+# ── the lean tier's per-job step: reorder skills in code ─────────────────────
+LEAN_SKILLS = """Jo Rivera
+jo@example.com
+
+SKILLS
+Languages: Python, SQL, TypeScript, Go.
+Agentic development: Anthropic Claude API, RAG, eval harnesses (scripted scenarios, held-out sets), MCP integrations
+Cloud: AWS; GCP
+
+EXPERIENCE
+Engineer, Acme (2020 - 2024)
+- Built reporting in Python for the finance team
+"""
+
+
+def test_reorder_skills_moves_what_the_posting_names_and_adds_nothing():
+    out, n = E.reorder_skills(LEAN_SKILLS, 'We use TypeScript and Go. RAG pipelines and MCP integrations. GCP is a plus. Kubernetes required.')
+    assert n == 2
+    assert 'Languages: TypeScript, Go, Python, SQL.' in out, 'named skills first, the rest in their order, the full stop kept'
+    assert 'Agentic development: RAG, MCP integrations, Anthropic Claude API, eval harnesses (scripted scenarios, held-out sets)' in out
+    assert 'Cloud: AWS; GCP' in out, 'a line with another separator is left exactly as it is'
+    assert 'Kubernetes' not in out, 'a skill the posting wants and the resume lacks is never added'
+    words = lambda t: sorted(__import__('re').findall(r'[A-Za-z]+', t))
+    assert words(out) == words(LEAN_SKILLS), 'the same words, only their order differs'
+    assert E.reorder_skills(LEAN_SKILLS, 'A posting that names none of them') == (LEAN_SKILLS, 0)
+    assert E.reorder_skills(out, 'TypeScript and Go, RAG, MCP integrations')[1] == 0, 'already in order: nothing to do'
+
+
+def test_a_skill_is_matched_as_whole_words_only():
+    assert E.order_for_posting(['Go', 'Python'], 'Our team is going to hire a Pythonista') == ['Go', 'Python']
+    assert E.order_for_posting(['Python', 'Go'], 'Golang or Go, either is fine') == ['Go', 'Python']
+    assert E.order_for_posting(['C++', 'C'], 'Modern C++ required') == ['C++', 'C']

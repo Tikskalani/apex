@@ -261,3 +261,26 @@ def test_status_and_local_setup_routes(app, fixture_resume):
     st, j = call(app, 'GET', '/api/system/autostart')
     assert st == 200 and set(j) == {'supported', 'enabled'}
     call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})
+
+
+def test_lean_tier_prepares_kits_for_nothing_after_the_first(app, fixture_resume, fake_openai):
+    st, j = call(app, 'POST', '/api/agent/profiles', {'name': 'Lean', 'targets': 'Data Analyst', 'base_resume': fixture_resume, 'min_fit': 0,
+                                                      'daily_limit': 5, 'active': False, 'auto_prepare': 0, 'tier': 'lean'})
+    assert st == 200 and j['profile']['tier'] == 'lean'
+    pid = j['profile']['id']
+    call(app, 'POST', '/api/agent/scan', {'profile': pid})
+    items = wait_for(app, pid, lambda j: not j['scanning'] and j['items'])['items']
+    assert len(items) >= 2
+    call(app, 'POST', '/api/agent/approve', {'ids': [items[0]['id']]})
+    wait_for(app, pid, lambda j: any(i['id'] == items[0]['id'] and i['status'] in ('ready', 'failed') for i in j['items']), timeout=90)
+    first = call(app, 'GET', '/api/agent/item?id=' + items[0]['id'])[1]['item']
+    assert first['status'] == 'ready' and first['kit']['tier'] == 'lean' and first['kit']['cost_usd'] == 0 and first['kit']['resume'], first
+    assert first['kit']['cover_letter'].startswith('Re: ' + first['title']) and first['kit']['struct']
+    before = len(fake_openai.calls)                      # the base and its parts exist now
+    call(app, 'POST', '/api/agent/approve', {'ids': [items[1]['id']]})
+    wait_for(app, pid, lambda j: any(i['id'] == items[1]['id'] and i['status'] in ('ready', 'failed') for i in j['items']), timeout=60)
+    second = call(app, 'GET', '/api/agent/item?id=' + items[1]['id'])[1]['item']
+    assert second['status'] == 'ready' and len(fake_openai.calls) == before, 'the second kit made no model call at all'
+    st, q = call(app, 'GET', '/api/agent/queue?profile=' + pid)
+    assert q['cost'] == {'usd': 0.0, 'measured': 2, 'tier': 'lean'}
+    call(app, 'POST', '/api/agent/profiles/delete', {'id': pid})

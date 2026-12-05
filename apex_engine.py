@@ -1575,6 +1575,58 @@ def optimize(llm, resume, target, answers=None, log=lambda m: None, judge_it=Tru
     return _judge_and_veto(llm, result, doc, target, judge_it, log)
 
 
+def _split_items(body):
+    """A skills line's items when commas are its only separators: split on commas that are not
+    inside parentheses. None when the line uses another separator (it is then left alone)."""
+    if re.search(r'[;|•·]|\s&\s|\band\b', re.sub(r'\([^)]*\)', '', body)):
+        return None
+    parts, depth, cur = [], 0, ''
+    for ch in body:
+        depth += ch == '('
+        depth -= ch == ')' and depth > 0
+        if ch == ',' and depth == 0:
+            parts.append(cur.strip())
+            cur = ''
+        else:
+            cur += ch
+    parts.append(cur.strip())
+    return [p for p in parts if p] if all(parts) else None
+
+
+def _mentioned(item, hay):
+    """Does the posting (lower-case text) name this skill: its own words before any bracket, as
+    whole words."""
+    core = ' '.join(re.sub(r'\([^)]*\)', ' ', item).lower().split()).strip(' .')
+    return bool(core) and re.search(r'(?<![a-z0-9+#])' + re.escape(core) + r'(?![a-z0-9+#])', hay) is not None
+
+
+def order_for_posting(items, posting):
+    """`items` with the ones the posting names first; the order within each group kept."""
+    hay = ' '.join(str(posting or '').lower().split())
+    return sorted(items, key=lambda it: not _mentioned(str(it), hay))
+
+
+def reorder_skills(resume, posting):
+    """The resume with each Skills line's items reordered so the ones this posting names come
+    first. Code only: nothing is added, dropped or reworded (checked by Doc.skills_ok), so it
+    cannot state anything the resume did not. Returns (resume, lines changed)."""
+    doc = Doc(resume)
+    edits = {}
+    for b in doc.skills:
+        m = re.match(r'^(\s*[^:]{1,40}:\s*)(.*)$', b['text'])
+        head, body = (m.group(1), m.group(2)) if m else ('', b['text'])
+        end = '.' if body.rstrip().endswith('.') else ''
+        items = _split_items(body.rstrip().rstrip('.'))
+        if not items or len(items) < 2:
+            continue
+        new = order_for_posting(items, posting)
+        if new != items:
+            edits[b['id']] = [head + ', '.join(new) + end]
+    if not edits or not doc.skills_ok(edits):
+        return resume, 0
+    return doc.render(edits), len(edits)
+
+
 ALIGN_NOTE = ('ALIGNMENT PASS. This resume was already optimized line by line by a senior writer; it is strong. '
               'Your job is only to align it with THIS posting: the summary may lead with what this role values, the '
               'skills lines may be reordered to put its terms first, and a bullet may be reworded to use the '

@@ -6,6 +6,16 @@ All notable changes to APEX. Newest first.
 
 ## Unreleased
 
+### Lean tier: hundreds of applications for about a dollar (2026-12-05)
+
+An Economy kit was still 11 cents because every job paid a writer model to re-tailor the resume, write a letter and re-parse the result, for postings in the same few role families. The Lean tier pays the model once per resume and assembles each application in code.
+
+- **Once per resume** (about $0.70, when the resume, targets or vault change): the optimized, fact-checked base (the full pipeline), its sections for the PDF, and a fact-checked cover letter that names no company.
+- **Per job, no model call:** the base with each Skills line reordered so the items this posting names come first (`engine.reorder_skills`: commas outside brackets only, whole-word matches, checked by `Doc.skills_ok`; it cannot add, drop or reword anything), the same order in the PDF sections, and the letter headed "Re: <role>, <company>". The kit's cost is 0.
+- **Screening questions** are the only per-job spend: a required free-text question is answered by the check model with the same fact check, and an answer that names no company is kept (`answers.bank`) and reused for the same question on every later form. The cost of answering is added to the kit's `cost_usd`.
+- A profile can propose up to 200 jobs a day and apply to the best 200 without asking. New profiles start on Lean in the page; Economy and Best remain for a job worth a tailored rewrite.
+- Applying now runs under the profile's tier (it had been answering form questions on the default model).
+
 ### Running without you (2026-12-03)
 
 APEX had been down for weeks at a time without anyone noticing, and every Greenhouse application waited for a pasted code. This release is about it working when nobody is tending it.
