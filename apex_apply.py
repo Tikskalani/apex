@@ -373,7 +373,7 @@ _DECLINE = re.compile(r"decline|prefer not|don.?t wish|do not wish|not (?:to )?(
 
 # (label pattern, answer key). The first match decides; order matters.
 _RULES = [
-    (r'gender|sex\b', 'gender'), (r'transgender', 'transgender'), (r'sexual orientation', 'orientation'),
+    (r'gender|sex\b', 'gender'), (r'transgender', 'transgender'), (r'sexual orientation|lgbt|2slgbt|lgbtq|queer community', 'orientation'),
     (r'hispanic|latin[oa]|latinx', 'hispanic'), (r'\brace\b|ethnic', 'race'), (r'veteran|military|served in', 'veteran'),
     (r'disabilit', 'disability'), (r'pronoun', 'pronouns'),
     (r'security clearance|clearance level|clearance status', 'clearance'),
@@ -387,7 +387,7 @@ _RULES = [
     (r'u\.?s\.? person|u\.?s\.? citizen|citizenship|permanent resident|green card', 'us_person'),
     (r'employed by the u\.?s\.? government|government (?:officer|employee)|federal (?:employee|service)|government service', 'gov_employee'),
     (r'which job board|name of (?:the )?job board|job board name|which (?:site|website|source)', 'source_name'),
-    (r'(?:how|where) did you (?:first )?(?:find|learn|hear|see|come across|discover)|how (?:you )?heard about'
+    (r'(?:how|where) (?:did|have) you (?:first )?(?:find|found|learn|learned|hear|heard|see|seen|come across|discover)|how (?:you )?heard about'
      r'|^\W*hear about (?:us|this)|referral source|^source', 'hear'),
     (r'salary|compensation|pay (?:expectation|requirement)|desired pay|expected pay', 'salary'),
     (r'start date|when can you start|available to start|notice period|earliest', 'start'),
@@ -408,7 +408,8 @@ _RULES = [
      r'(?: do you have)?(?: as an? (?:software|ai|ml|machine learning|data|full[- ]?stack|backend|front[- ]?end) (?:engineer|developer|scientist))?'
      r'\W*$', 'years_experience'),
     (r'highest (?:level of )?(?:education|degree)|level of education', 'education'),
-    (r'consent|i agree|agree to|acknowledg|privacy|certif|attest|by (?:selecting|checking|submitting)|accurate and complete|terms and conditions', 'consent'),
+    (r'consent|i agree|agree to|acknowledg|privacy|certif|attest|by (?:selecting|checking|submitting)|accurate and complete|terms and conditions'
+     r'|processing of personal data|^i understand that\b|ai policy for', 'consent'),
     (r'accommodat', 'skip'), (r'^attach$|cover letter|resume|^cv\b', 'skip'),
 ]
 _RULES = [(re.compile(p, re.I), k) for p, k in _RULES]

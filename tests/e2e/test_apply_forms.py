@@ -155,6 +155,21 @@ def test_company_career_pages_open_the_greenhouse_form():
     assert apex_apply.greenhouse_embed('https://acme.example/jobs/1', 'Acme', lambda s, j: True) == ''
 
 
+def test_questions_real_forms_asked_that_need_no_person():
+    q = lambda label, kind, options, required=True: {'label': label, 'kind': kind, 'options': list(options), 'required': required}
+    lgbt = q('Do you identify as a member of the LGBT2QIA+ community?*', 'select', ['Yes', 'No', 'I prefer not to answer'])
+    assert apex_apply.decide(lgbt, {}, CONTACT) == 'I prefer not to answer'
+    src = q('Where have you learned about Samsara? Select all that apply.*', 'checkbox', ['LinkedIn', 'Job board', 'Referral', 'Other'])
+    assert apex_apply.decide(src, {}, CONTACT) in (['Job board'], 'Job board')
+    ai = q('I understand that Coinbase may use AI tools to assist in the application and interview process. *', 'checkbox', ['I understand'])
+    assert apex_apply.decide(ai, {}, CONTACT) == ['I understand']
+    data = q('Processing of Personal Data*', 'select', ['I agree', 'I do not agree'])
+    assert apex_apply.decide(data, {}, CONTACT) == 'I agree'
+    assert apex_apply.decide(dict(ai, required=False), {}, CONTACT) is None, 'an optional acknowledgement stays unticked'
+    official = q('Are you a current government official or were you a government official in the last five years?', 'select', ['Yes', 'No'])
+    assert apex_apply.decide(official, {'gov_employee': 'Never'}, CONTACT) in (None, 'No')
+
+
 def test_the_facts_forms_ask_most_come_from_the_profile():
     q = lambda label, kind='text', options=(): {'label': label, 'kind': kind, 'options': list(options), 'required': True}
     a = {'years_experience': '6', 'current_title': 'AI Engineer', 'education': "Bachelor's degree"}
