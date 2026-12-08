@@ -1006,7 +1006,7 @@ def queue_posting_for_application(app_id, *, owner=''):
 ANSWER_KEYS = ('authorized', 'sponsorship', 'relocate', 'salary', 'start', 'hear', 'former', 'restrictions', 'adult',
                'country', 'city', 'state', 'zip', 'address', 'preferred_name', 'pronouns', 'gender', 'race', 'hispanic',
                'veteran', 'disability', 'orientation', 'transgender', 'us_person', 'clearance', 'gov_employee',
-               'current_title', 'years_experience', 'education')
+               'current_title', 'years_experience', 'education', 'school', 'major')
 
 
 MAX_CUSTOM_ANSWERS = 300

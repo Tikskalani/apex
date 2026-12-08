@@ -5391,7 +5391,7 @@ def below_bar(item, bar):
 
 
 # ── what stalls an application, and getting it moving again ───────────────────
-APPLY_REV = 2          # raised when a release fixes a way applications stalled: those are tried again once
+APPLY_REV = 3          # raised when a release fixes a way applications stalled: those are tried again once
 _NOT_A_QUESTION = re.compile(r'APEX could not|only has a copy|is not an application form|sign in|log in|create an account|'
                              r'no Submit button|could not press|more pages than', re.I)
 

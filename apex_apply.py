@@ -43,7 +43,7 @@ DEFAULT_ANSWERS = {
     'hear': 'Job board', 'former': 'No', 'restrictions': 'No', 'adult': 'Yes',
     'country': 'United States', 'city': '', 'state': '', 'zip': '', 'address': '', 'preferred_name': '', 'pronouns': '',
     'gender': '', 'race': '', 'hispanic': '', 'veteran': '', 'disability': '', 'orientation': '', 'transgender': '',
-    'us_person': '', 'clearance': '', 'gov_employee': '', 'current_title': '', 'years_experience': '', 'education': '',
+    'us_person': '', 'clearance': '', 'gov_employee': '', 'current_title': '', 'years_experience': '', 'education': '', 'school': '', 'major': '',
 }
 
 
@@ -377,7 +377,7 @@ _RULES = [
     (r'hispanic|latin[oa]|latinx', 'hispanic'), (r'\brace\b|ethnic', 'race'), (r'veteran|military|served in', 'veteran'),
     (r'disabilit', 'disability'), (r'pronoun', 'pronouns'),
     (r'security clearance|clearance level|clearance status', 'clearance'),
-    (r'sponsor|visa|immigration', 'sponsorship'),
+    (r'sponsor|(?:require|need)\w*\b.{0,60}\b(?:visa|immigration)', 'sponsorship'),
     (r'authori[sz]ed to work|legally (?:authori|eligible|able|permitted)|eligib\w* to work|right to work|work authori', 'authorized'),
     (r'previously (?:worked|been employed|applied)|ever (?:worked|been employed)|former employee|worked (?:at|for) .{0,40}before'
      r'|consulted for|currently (?:work|employed) (?:at|for)|current (?:employee|contractor)|currently an? employee', 'former'),
@@ -454,6 +454,22 @@ _STATE_ABBR = {'alabama': 'AL', 'alaska': 'AK', 'arizona': 'AZ', 'arkansas': 'AR
                'wisconsin': 'WI', 'wyoming': 'WY', 'district of columbia': 'DC'}
 
 
+_AUTH_RX = re.compile(r'authori[sz]ed to work|legally (?:authori|eligible|able|permitted)|eligib\w* to work|right to work|work authori', re.I)
+_HISTORY_RX = re.compile(r'^\W*(?:(?:start|end|from|to)\b.{0,12}\b(?:month|year|date)|school|university|college|institution|degree|'
+                         r'discipline|major|field of study|area of study|gpa|grade point|graduation)\b', re.I)
+
+
+def _history_kind(word):
+    w = word.lower()
+    if re.search(r'school|university|college|institution', w):
+        return 'school'
+    if 'degree' in w:
+        return 'degree'
+    if re.search(r'discipline|major|field of study|area of study', w):
+        return 'discipline'
+    return 'date'
+
+
 def custom_answer(label, custom):
     """The person's own answer to this question, given once in APEX: the same question
     (ignoring case and punctuation), or one worded almost the same (4 in 5 words shared)."""
@@ -487,10 +503,26 @@ def decide(q, answers, contact, ask=None):
             key = 'gov_employee'
         elif re.search(r'security clearance', joined, re.I):
             key = 'clearance'
-    a = {**DEFAULT_ANSWERS, **{k: v for k, v in (answers or {}).items() if v not in (None, '') and k != 'custom'}}
+    a = {**DEFAULT_ANSWERS, **{k: v for k, v in (answers or {}).items() if v not in (None, '') and k not in ('custom', 'bank')}}
     city = a['city'] or (contact.get('location') or '').split(',')[0].strip()
     choice = kind in ('select', 'radio', 'combobox', 'checkbox', 'listbox', 'buttons')
     mine = custom_answer(label, (answers or {}).get('custom'))
+    if not mine:
+        # Two kinds of question where a near-miss rule or a model's guess puts a wrong fact on the form
+        # (both happened on real forms). They are answered from the profile or left for the person.
+        if _AUTH_RX.search(label) and re.search(r'sponsor|visa', label, re.I):
+            # "authorized to work … without sponsorship?": one question about both facts
+            if not re.search(r'without\b.{0,40}\b(?:sponsor|visa)', label, re.I) or not (a.get('authorized') and a.get('sponsorship')):
+                return None
+            want = 'Yes' if _norm(a['authorized']) == 'yes' and _norm(a['sponsorship']) == 'no' else 'No'
+            return (pick(options, want) or None) if options else (want if not choice else None)
+        hist = _HISTORY_RX.search(label)
+        if hist:                                         # a row of the education or employment history
+            key = {'school': 'school', 'degree': 'education', 'discipline': 'major'}.get(_history_kind(hist.group(0)))
+            val = a.get(key) if key else None
+            if not val:
+                return None                              # dates, GPA, a school not given: never a rule, never a model
+            return (pick(options, val) or None) if options else val
     if mine:                                           # the person answered this very question: that is the answer
         if options:
             hit = pick(options, mine)
@@ -576,7 +608,8 @@ def decide(q, answers, contact, ask=None):
             return None
         if options:
             if key == 'hear':
-                return pick(options, val) or pick(options, contact.get('source') or '') or pick(options, 'Other') or None
+                near = lambda v: next((o for o in [pick(options, v)] if o and v and len(o) <= len(str(v)) + 12), None)
+                return near(val) or near(contact.get('source') or '') or pick(options, 'Other') or None
             return pick(options, val) or None
         return val
     if ask is None:
@@ -714,13 +747,13 @@ def answer_questions(scope, answers, contact, ask=None, log=None, passes=3, reco
     Returns the labels of required questions left unanswered; `record` (when given) gets
     {question: answer} for everything that was put into the form."""
     log = log if log is not None else []
-    tried = set()
+    tries, failed = {}, set()
     for _ in range(passes):
         progress = False
         for q in scope.evaluate(_EXTRACT):
-            if q['value'] or q['kind'] == 'file' or q['label'] in tried:
+            if q['value'] or q['kind'] == 'file' or tries.get(q['label'], 0) >= (2 if q['label'] in failed else 1):
                 continue
-            tried.add(q['label'])
+            tries[q['label']] = tries.get(q['label'], 0) + 1
             if q['kind'] in ('combobox', 'listbox') and not q['options']:
                 q['options'] = _combobox_options(scope, q)
             try:
@@ -733,9 +766,14 @@ def answer_questions(scope, answers, contact, ask=None, log=None, passes=3, reco
                 if _set(scope, q, v):
                     log.append(q['label'][:60])
                     progress = True
+                    failed.discard(q['label'])
                     if record is not None:
                         record[q['label'][:100]] = v if isinstance(v, str) else ', '.join(map(str, v))
+                else:
+                    failed.add(q['label'])
+                    progress = progress or tries[q['label']] < 2
             except Exception:
+                failed.add(q['label'])
                 continue
         if not progress:
             break

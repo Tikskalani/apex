@@ -155,6 +155,30 @@ def test_company_career_pages_open_the_greenhouse_form():
     assert apex_apply.greenhouse_embed('https://acme.example/jobs/1', 'Acme', lambda s, j: True) == ''
 
 
+def test_wrong_answers_real_forms_got_are_impossible_now():
+    """Each of these was typed into a real form on 2026-12-08 (none was submitted)."""
+    q = lambda label, kind='text', options=(): {'label': label, 'kind': kind, 'options': list(options), 'required': True}
+    guess = lambda question, options: (options[0] if options else 'a model guess')
+    a = {'authorized': 'Yes', 'sponsorship': 'No', 'start': 'Two weeks after an offer', 'hear': 'Job board'}
+    both = q('Are you currently legally authorized to work in the country in which you are applying without sponsorship?*', 'select', ['Yes', 'No'])
+    assert apex_apply.decide(both, a, CONTACT, guess) == 'Yes', 'it was answered No: the word sponsorship chose the sponsorship answer'
+    assert apex_apply.decide(both, dict(a, sponsorship='Yes'), CONTACT, guess) == 'No'
+    unclear = q('Are you authorized to work and what is your visa status?', 'select', ['Yes', 'No'])
+    assert apex_apply.decide(unclear, a, CONTACT, guess) is None, 'both facts in one question with no clear reading: the person answers'
+    assert apex_apply.decide(q('Do you currently hold a valid visa?', 'select', ['Yes', 'No']), a, CONTACT) is None
+    assert apex_apply.decide(q('Will you require visa sponsorship?', 'select', ['Yes', 'No']), a, CONTACT) == 'No'
+    for label in ('Start date year*', 'End date year*', 'End date month*', 'Start date month*', 'Discipline*', 'School*', 'GPA', 'Graduation year'):
+        assert apex_apply.decide(q(label), a, CONTACT, guess) is None, label + ': history rows come from the profile or the person'
+    assert apex_apply.decide(q('Earliest start date'), a, CONTACT) == 'Two weeks after an offer'
+    edu = {'school': 'Houston Community College', 'major': 'Artificial Intelligence', 'education': "Associate's Degree"}
+    assert apex_apply.decide(q('School*', 'combobox', ['Aalto University', 'Houston Community College']), edu, CONTACT, guess) == 'Houston Community College'
+    assert apex_apply.decide(q('Discipline*', 'combobox', ['Education', 'Computer Science']), edu, CONTACT, guess) is None, 'not on the list: the person picks'
+    assert apex_apply.decide(q('Degree*', 'combobox', ["Associate's Degree", "Bachelor's Degree"]), edu, CONTACT, guess) == "Associate's Degree"
+    hear = q('How did you hear about this opportunity?*', 'select', ['School Alumni Job Board or LinkedIn Group', 'Referral', 'Other'])
+    assert apex_apply.decide(hear, a, CONTACT) == 'Other', '"Job board" is not "School Alumni Job Board or LinkedIn Group"'
+    assert apex_apply.decide(q('How did you hear about us?', 'select', ['Job Board', 'Referral']), a, CONTACT) == 'Job Board'
+
+
 def test_questions_real_forms_asked_that_need_no_person():
     q = lambda label, kind, options, required=True: {'label': label, 'kind': kind, 'options': list(options), 'required': required}
     lgbt = q('Do you identify as a member of the LGBT2QIA+ community?*', 'select', ['Yes', 'No', 'I prefer not to answer'])
