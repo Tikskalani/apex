@@ -4688,7 +4688,7 @@ def lean_parts(prof, owner='', log=lambda m: None):
     with _base_lock(owner, prof['id']):
         prof = store.get_profile(prof['id'], owner=owner)
         base = profile_base(prof, owner, log)
-        key = base_key(prof)
+        key = 'v2:' + base_key(prof)
         parts = prof.get('base_parts') or {}
         # Made already for this base. A build whose section parse failed is kept too and tried
         # again only on another day, so a failure is not paid for again by every job.
@@ -4701,8 +4701,10 @@ def lean_parts(prof, owner='', log=lambda m: None):
                 struct, _ = verify_struct(parse_resume_struct(base, model=MODEL_CHECK), base)
             except Exception:
                 struct = None
-            try:
-                letter = cover_letter(title, apex_domains.sector(apex_domains.detect(title)), base)['letter']
+            try:                                         # written for "this role": the letter goes out under many titles
+                letter = cover_letter('this role', apex_domains.sector(apex_domains.detect(title)), base)['letter']
+                if re.search(r'\b(?:your|the) (?!role\b)[A-Z][\w/ -]{2,40} (?:role|position)\b', letter):
+                    letter = ''                          # it named a title anyway: no letter is better than a wrong one
             except Exception:
                 letter = ''
         finally:

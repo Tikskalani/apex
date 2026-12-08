@@ -1058,7 +1058,7 @@ _INPUTS = ('input:not([type=hidden]):not([type=submit]):not([type=button]):not([
            'button[aria-haspopup="listbox"]')
 # Job boards and aggregators: their pages carry alert sign-ups, "report this listing" and search
 # forms, never the employer's application. APEX only follows their Apply link outward.
-AGGREGATOR_HOSTS = ('linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'learn4good.com', 'jobleads.com',
+AGGREGATOR_HOSTS = ('news.ycombinator.com', 'linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'learn4good.com', 'jobleads.com',
                     'trabajo.org', 'bebee.com', 'jobilize.com', 'dice.com', 'theladders.com', 'jobserve.com', 'talent.com',
                     'simplyhired.com', 'monster.com', 'jobrapido.com', 'adzuna.com', 'careerjet.com', 'jooble.org',
                     'jobtome.com', 'neuvoo.com', 'lensa.com', 'whatjobs.com', 'joblift.com', 'jobisjob.com', 'recruit.net',

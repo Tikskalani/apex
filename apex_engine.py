@@ -1576,9 +1576,11 @@ def optimize(llm, resume, target, answers=None, log=lambda m: None, judge_it=Tru
 
 
 def _split_items(body):
-    """A skills line's items when commas are its only separators: split on commas that are not
-    inside parentheses. None when the line uses another separator (it is then left alone)."""
-    if re.search(r'[;|•·]|\s&\s|\band\b', re.sub(r'\([^)]*\)', '', body)):
+    """A skills line's items when commas are its only list separator: split on commas that are
+    not inside parentheses. None when the line also separates with ; | or bullets (it is then
+    left alone). "and" or "&" inside an item ("LLM tool use and custom tool dispatch") is part
+    of the item: whole comma-separated chunks move, so the words on the line stay the same."""
+    if re.search(r'[;|•·]', re.sub(r'\([^)]*\)', '', body)):
         return None
     parts, depth, cur = [], 0, ''
     for ch in body:
@@ -1597,7 +1599,9 @@ def _mentioned(item, hay):
     """Does the posting (lower-case text) name this skill: its own words before any bracket, as
     whole words."""
     core = ' '.join(re.sub(r'\([^)]*\)', ' ', item).lower().split()).strip(' .')
-    return bool(core) and re.search(r'(?<![a-z0-9+#])' + re.escape(core) + r'(?![a-z0-9+#])', hay) is not None
+    # "LLM tool use and custom tool dispatch" is two skills in one item: either part counts
+    parts = [core] + [p.strip() for p in re.split(r'\s+(?:and|&)\s+', core) if p.strip()] if core else []
+    return any(re.search(r'(?<![a-z0-9+#])' + re.escape(p) + r'(?![a-z0-9+#])', hay) for p in parts)
 
 
 def order_for_posting(items, posting):

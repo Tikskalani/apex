@@ -297,3 +297,11 @@ def test_a_skill_is_matched_as_whole_words_only():
     assert E.order_for_posting(['Go', 'Python'], 'Our team is going to hire a Pythonista') == ['Go', 'Python']
     assert E.order_for_posting(['Python', 'Go'], 'Golang or Go, either is fine') == ['Go', 'Python']
     assert E.order_for_posting(['C++', 'C'], 'Modern C++ required') == ['C++', 'C']
+
+
+def test_an_item_with_and_in_it_moves_as_one_piece():
+    r = LEAN_SKILLS.replace('Languages: Python, SQL, TypeScript, Go.',
+                            'Agents: Anthropic Claude API, LLM tool use and custom tool dispatch, RAG, prompt and spec design, MCP integrations')
+    out, n = E.reorder_skills(r, 'You will build MCP integrations, design custom tool dispatch, and own RAG quality.')
+    assert n >= 1 and 'Agents: LLM tool use and custom tool dispatch, RAG, MCP integrations, Anthropic Claude API, prompt and spec design' in out
+    assert sorted(out.replace(',', ' ').split()) == sorted(r.replace(',', ' ').split()), 'the same words, only whole items moved'
