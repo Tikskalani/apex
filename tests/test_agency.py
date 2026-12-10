@@ -453,3 +453,18 @@ def test_parts_made_before_the_note_get_it_once(server, db, monkeypatch):
     for _ in range(3):
         server.lean_parts(p)
     assert st.get_profile(p['id'])['base_parts']['note'] == 'N' and calls == {'note': 2, 'letter': 1}, 'one call, once; the letter is not rewritten'
+
+
+def test_a_workday_link_is_read_from_its_public_posting(server, monkeypatch):
+    asked = []
+    body = {'jobPostingInfo': {'title': 'Senior AI Engineer', 'location': 'US, CA, Santa Clara', 'externalUrl': 'https://acme.wd5.myworkdayjobs.com/Careers/job/x/Senior-AI-Engineer_JR1',
+                               'jobDescription': '<p>Build <b>agents</b> with Python &amp; SQL.</p>'}, 'hiringOrganization': {'name': '2100 Acme Corporation'}}
+    monkeypatch.setattr(server, 'http_get', lambda url, **k: asked.append(url) or server.json.dumps(body))
+    monkeypatch.setattr(server, 'gpt', lambda *a, **k: (_ for _ in ()).throw(AssertionError('no model is needed to read a Workday posting')))
+    j = server.fetch_posting('https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/US-CA-Santa-Clara/Senior-AI-Engineer_JR1?source=x')
+    assert asked == ['https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/Careers/job/US-CA-Santa-Clara/Senior-AI-Engineer_JR1']
+    assert (j['title'], j['company'], j['location'], j['source']) == ('Senior AI Engineer', 'Acme Corporation', 'US, CA, Santa Clara', 'Workday')
+    assert 'agents' in j['posting'] and 'Python & SQL' in j['posting'] and '<' not in j['posting']
+    monkeypatch.setattr(server, 'http_get', lambda url, **k: '{}')
+    with pytest.raises(server.store.StoreError, match='no longer lists'):
+        server.fetch_posting('https://acme.wd5.myworkdayjobs.com/Careers/job/x/Gone_JR2')

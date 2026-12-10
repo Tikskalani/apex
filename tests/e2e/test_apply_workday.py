@@ -91,10 +91,32 @@ def test_workday_never_submits_with_an_unanswerable_required_question(wd_page, t
     page.click('[data-automation-id="adventureButton"]'); page.click('[data-automation-id="autofillWithResume"]')
     page.click('[data-automation-id="SignInWithEmailButton"]'); page.click('[data-automation-id="createAccountLink"]')
     page.fill('#cemail', 'jo@example.com'); page.fill('#cpw', 'Strong-Pass-1!'); page.fill('#cpw2', 'Strong-Pass-1!')
-    page.check('[data-automation-id="createAccountCheckbox"]'); page.click('[data-automation-id="createAccountSubmitButton"]')
+    page.check('[data-automation-id="createAccountCheckbox"]'); page.click('#create-cover')
     status, detail, missing = apex_apply.walk_form(page, _pdf(tmp_path), '', CONTACT, ANSWERS, lambda q, o: None, True, '', log,
                                                    pages=12, next_button=apex_apply._wd_next_button)
     st = page.evaluate('window.STATE')
     assert status == 'needs_you' and st['submitted'] is False
     assert any('Kubernetes' in m for m in missing) or any('interested' in m for m in missing), missing
     assert st['step'] == 3, 'stopped on the page with the open question; earlier pages were completed'
+
+
+def test_workday_keeps_no_password_for_an_account_it_did_not_make(wd_page, tmp_path):
+    """A site that says nothing when the email has an account: one sign-in is tried, then never again."""
+    page = wd_page
+    page.add_init_script("window.EXISTING = {email: 'jo@example.com', password: 'Their-Own-1!'}; window.SILENT = true;")
+    page.goto(FIXTURE.as_uri())
+    host, kept = apex_apply.host_of(page.url), {}
+    run = lambda logins: apex_apply.workday_flow(page, FIXTURE.as_uri(), _pdf(tmp_path), '', CONTACT, ANSWERS, ask=None, do_submit=True, shot_path='',
+                                                 logins=logins, on_login=lambda h, e, p: kept.update({h: {'email': e, 'password': p}}), log=[])
+    r = run({})
+    assert r['status'] == 'needs_you' and 'verify the account' in r['detail'] and 'already had an account' in r['detail'], r
+    assert kept[host]['password'], 'kept: the account may only be waiting for its emailed link'
+    assert page.evaluate('window.STATE.refused') == 1
+    page.goto(FIXTURE.as_uri())
+    r = run(dict(kept))
+    assert r['status'] == 'needs_you' and 'already have an account' in r['detail'], r
+    assert kept == {host: {'email': 'jo@example.com', 'password': ''}}, 'refused twice: the password opens nothing and is dropped'
+    page.goto(FIXTURE.as_uri())
+    r = run(dict(kept))
+    assert r['status'] == 'needs_you' and 'already have an account' in r['detail']
+    assert not page.evaluate('window.STATE.refused'), 'no third sign-in: repeated wrong passwords lock the account'

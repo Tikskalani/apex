@@ -4329,6 +4329,20 @@ def fetch_posting(url):
             if m.group(2) in (r.get('url') or ''):
                 return {'title': r['title'], 'company': m.group(1).replace('-', ' ').title(), 'location': r['location'],
                         'url': r['url'], 'posting': r['text'][:20000], 'source': 'Ashby'}
+    m = re.search(r'https?://([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([^/?#]+)(/job/[^?#]+)', u)
+    if m:                                               # a Workday page is drawn by script: its posting is public JSON
+        tenant, wd, site, path = m.groups()
+        raw = http_get(f'https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}{path}', headers=hdr, timeout=15)
+        try:
+            d = json.loads(raw) if raw else {}
+        except ValueError:
+            d = {}
+        info = d.get('jobPostingInfo') or {}
+        if info.get('title'):
+            return {'title': str(info['title'])[:300], 'company': re.sub(r'^\d+\s+', '', str((d.get('hiringOrganization') or {}).get('name') or '')).strip()[:200] or tenant.replace('-', ' ').title(),
+                    'location': str(info.get('location') or '')[:200], 'url': info.get('externalUrl') or u,
+                    'posting': clean(html_lib.unescape(info.get('jobDescription') or ''))[:20000], 'source': 'Workday'}
+        raise store.StoreError('Workday no longer lists this posting')
     html = http_get(u, timeout=20, headers={'Accept': 'text/html,*/*'})
     if not html:
         raise store.StoreError('the page could not be fetched (it may need a sign-in); paste the employer\'s own posting link')

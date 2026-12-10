@@ -30,7 +30,10 @@
         <label for="cpw2">Verify New Password</label><input id="cpw2" data-automation-id="verifyPassword" type="password">
         <input type="text" data-automation-id="beecatcher" style="position:absolute;left:-9999px">
         <label><input type="checkbox" data-automation-id="createAccountCheckbox"> I have read and consent to the privacy policy</label>
-        <button data-automation-id="createAccountSubmitButton">Create Account</button>
+        <!-- as on the real site: a transparent layer over the button takes the click -->
+        <div style="position:relative;display:inline-block"><div data-automation-id="click_filter" aria-label="Create Account" role="button" tabindex="0"
+             style="position:absolute;inset:0;z-index:2" id="create-cover"></div><button data-automation-id="createAccountSubmitButton" tabindex="-2" aria-hidden="true">Create Account</button></div>
+        <p>Already have an account? <a href="#">Sign In</a></p>
       </div>
     </div>
   </div>
@@ -116,12 +119,15 @@ document.querySelector('[data-automation-id="createAccountLink"]').onclick = () 
 document.querySelector('[data-automation-id="signInSubmitButton"]').onclick = () => {
   const c = STATE.created || window.EXISTING;
   if (c && c.email === document.getElementById('email').value && c.password === document.getElementById('pw').value) { STATE.signedIn = true; show(1); }
-  else document.getElementById('err').style.display = '';
+  else { STATE.refused = (STATE.refused || 0) + 1; document.getElementById('err').style.display = ''; }
 };
+document.getElementById('create-cover').onclick = () => document.querySelector('[data-automation-id="createAccountSubmitButton"]').onclick();
 document.querySelector('[data-automation-id="createAccountSubmitButton"]').onclick = () => {
   const pw = document.getElementById('cpw').value, bee = document.querySelector('[data-automation-id="beecatcher"]').value;
   const ok = pw.length >= 8 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)
           && pw === document.getElementById('cpw2').value && document.querySelector('[data-automation-id="createAccountCheckbox"]').checked && !bee;
+  if (window.SILENT && window.EXISTING && window.EXISTING.email === document.getElementById('cemail').value) {   // as NVIDIA's site: no word, back to Sign In
+    document.getElementById('create').style.display = 'none'; document.getElementById('signin').style.display = ''; return; }
   if (window.EXISTING && window.EXISTING.email === document.getElementById('cemail').value) { document.body.insertAdjacentHTML('beforeend', '<p id="dup">An account with this email already exists.</p>'); return; }
   if (!ok) { document.getElementById('err').textContent = 'Password does not meet requirements'; document.getElementById('err').style.display = ''; return; }
   STATE.created = { email: document.getElementById('cemail').value, password: pw, bee };

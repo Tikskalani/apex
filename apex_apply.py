@@ -1392,6 +1392,22 @@ def _wd(scope, aid):
     return loc.first
 
 
+def _wd_click(scope, aid):
+    """Click a Workday button. Its Create Account and Sign In buttons sit under a transparent
+    "click_filter" layer that takes the click, so a plain click times out: click that layer."""
+    btn = _wd(scope, aid)
+    try:
+        btn.click(timeout=4000)
+        return
+    except Exception:
+        pass
+    cover = btn.locator('xpath=..').locator('[data-automation-id="click_filter"]')
+    if cover.count():
+        cover.first.click(timeout=6000)
+    else:
+        btn.click(timeout=6000, force=True)
+
+
 def _wd_visible(scope, aid):
     try:
         return _wd(scope, aid).is_visible()
@@ -1405,6 +1421,45 @@ def _wd_next_button(scope):
         return loc.first if loc.count() and loc.first.is_visible() else None
     except Exception:
         return None
+
+
+_WD_OWN = ('you already have an account on {host}: sign in to it once in the APEX window (its "Forgot your password?" link '
+           'works if you need it), then press Apply again')
+_WD_VERIFY = re.compile(r'verif(?:y|ication)[^.]{0,60}(?:account|email|code)|check your (?:email|inbox)|enter the code|email has been sent', re.I)
+
+
+def _wd_said(scope):
+    """What a Workday sign-in page says went wrong: its error banner, else ''."""
+    said = []
+    for sel in ('[data-automation-id="errorMessage"]', '[data-automation-id="alertMessage"]', '[role="alert"]'):
+        try:
+            said += [t.strip() for t in scope.locator(sel).all_inner_texts() if t.strip()]
+        except Exception:
+            pass
+    return '; '.join(dict.fromkeys(said))[:200]
+
+
+def _wd_sign_in(page, host, email, password):
+    """Sign in on a Workday site. '' when in, else what the person must do, in the site's words."""
+    scope = _form_scope(page)
+    if _wd_visible(scope, 'SignInWithEmailButton'):
+        _wd(scope, 'SignInWithEmailButton').click(timeout=8000)
+        page.wait_for_timeout(1500)
+        scope = _form_scope(page)
+    if not _wd_visible(scope, 'email'):
+        return ''
+    _wd(scope, 'email').fill(email)
+    _wd(scope, 'password').fill(password)
+    _wd_click(scope, 'signInSubmitButton')
+    page.wait_for_timeout(3500)
+    _settle(page)
+    scope = _form_scope(page)
+    if not _wd_visible(scope, 'email') and not _wd_visible(scope, 'SignInWithEmailButton'):
+        return ''
+    said = _wd_said(scope)
+    if _WD_VERIFY.search(said):
+        return f'{host} emailed you a link to verify the new account: open it, then press Apply again'
+    return f'sign in on {host} in the APEX window' + (f' (the site says: {said})' if said else ': the password APEX kept for it was refused')
 
 
 def workday_account(page, contact, logins, on_login):
@@ -1421,16 +1476,14 @@ def workday_account(page, contact, logins, on_login):
     if not email:
         return f'sign in on {host} in the APEX window (no email on the resume to create an account with)'
     saved = (logins or {}).get(host)
+    if saved and not saved.get('password'):              # an account of the person's own: APEX has no password to try
+        return _WD_OWN.format(host=host)
     if saved and _wd_visible(scope, 'password') and not _wd_visible(scope, 'verifyPassword'):
-        _wd(scope, 'email').fill(saved['email'])
-        _wd(scope, 'password').fill(saved['password'])
-        _wd(scope, 'signInSubmitButton').click(timeout=8000)
-        page.wait_for_timeout(3000)
-        _settle(page)
-        scope = _form_scope(page)
-        if not _wd_visible(scope, 'email'):
-            return ''
-        return f'sign in on {host} in the APEX window: the password APEX kept for it was refused'
+        wall = _wd_sign_in(page, host, saved['email'], saved['password'])
+        if wall and 'verify' not in wall and on_login:   # refused a second time: it opens nothing, and a third try could lock the account
+            on_login(host, saved['email'], '')
+            return _WD_OWN.format(host=host)
+        return wall
     if _wd_visible(scope, 'createAccountLink'):
         _wd(scope, 'createAccountLink').click(timeout=8000)
         page.wait_for_timeout(1500)
@@ -1446,7 +1499,7 @@ def workday_account(page, contact, logins, on_login):
             _wd(scope, 'createAccountCheckbox').check(force=True, timeout=4000)
         except Exception:
             pass
-    _wd(scope, 'createAccountSubmitButton').click(timeout=8000)
+    _wd_click(scope, 'createAccountSubmitButton')
     page.wait_for_timeout(3000)
     _settle(page)
     scope = _form_scope(page)
@@ -1455,15 +1508,28 @@ def workday_account(page, contact, logins, on_login):
         body = scope.inner_text('body', timeout=3000)
     except Exception:
         pass
-    if re.search(r'already (?:exists|registered|have an account)|account (?:exists|already)', body, re.I):
+    said = _wd_said(scope)
+    if re.search(r'already (?:exists|registered|in use|have an account)|account (?:exists|already)', said, re.I) \
+            or re.search(r'already (?:exists|registered|in use)|account (?:with (?:this|that) email )?(?:exists|already)', body, re.I):
         return f'sign in on {host} in the APEX window (an account with your email exists there already)'
-    if on_login:
-        on_login(host, email, password)                  # kept for next time, whatever happens next
-    if re.search(r'verif(?:y|ication) (?:code|email)|check your (?:email|inbox)|enter the code', body, re.I) and _wd_visible(scope, 'email') is False:
-        return f'{host} emailed you a verification code: enter it in the APEX window, then press Apply again'
+    keep = on_login or (lambda *a: None)                 # a password is kept only for an account known to exist
     if _wd_visible(scope, 'verifyPassword'):
-        errs = _errors(scope)
-        return f'create your account on {host} in the APEX window' + (': ' + '; '.join(errs)[:160] if errs else '')
+        errs = '; '.join(dict.fromkeys(filter(None, [said] + list(_errors(scope)))))[:200]
+        return f'create your account on {host} in the APEX window' + (f' (the site says: {errs})' if errs else '')
+    if _WD_VERIFY.search(body) and not _wd_visible(scope, 'email'):
+        keep(host, email, password)
+        return f'{host} emailed you a link to verify the new account: open it, then press Apply again'
+    if _wd_visible(scope, 'SignInWithEmailButton') or _wd_visible(scope, 'email'):
+        # Back at Sign In, and the site does not say why: the new account must be verified from an
+        # emailed link first (Workday's own site), or the email had an account already and none was
+        # made (NVIDIA's). The password is kept either way; the next Apply tells which.
+        keep(host, email, password)
+        wall = _wd_sign_in(page, host, email, password)
+        if wall and 'verify' not in wall:
+            return (f'{host} has not let the new account in. If it emailed you a link to verify the account, open it and press '
+                    f'Apply again; if you already had an account there, sign in to it in the APEX window')
+        return wall
+    keep(host, email, password)
     return ''
 
 
