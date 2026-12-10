@@ -303,6 +303,7 @@ _EXTRACT = r"""() => {
     if (/beecatcher|honeypot/i.test(e.getAttribute('data-automation-id') || '')) continue;       // bot trap: never touch
     if (e.closest('[class*="yesno"]')) continue;        // the hidden twin of a Yes/No button pair (read below)
     const kind = e.tagName === 'SELECT' ? 'select' : e.tagName === 'BUTTON' ? 'listbox'
+               : e.getAttribute('data-automation-id') === 'searchBox' || e.closest('[data-automation-id="multiSelectContainer"]') ? 'moniker'
                : e.getAttribute('role') === 'combobox' ? 'combobox' : e.tagName === 'TEXTAREA' ? 'textarea' : (e.type || 'text');
     if (kind === 'radio' || kind === 'checkbox') {
       const fs = e.closest('fieldset, [role="radiogroup"], [role="group"]');
@@ -339,6 +340,10 @@ _EXTRACT = r"""() => {
     if (kind !== 'combobox' && kind !== 'file' && seen.get(label) === 'combobox') continue;   // the hidden twin of a custom dropdown
     if (!seen.has(label)) seen.set(label, kind);
     let value = kind === 'file' ? (e.files && e.files.length ? 'file' : '') : kind === 'listbox' ? clean(e.innerText) : (e.value || '');
+    if (kind === 'moniker') {             // what it holds is the picked item, not the search text
+      const f = e.closest('[data-automation-id^="formField-"]') || e.closest('[data-automation-id="multiSelectContainer"]') || e.parentElement;
+      value = [...f.querySelectorAll('[data-automation-id="selectedItem"]')].map(x => clean(x.innerText)).filter(Boolean).join('; ');
+    }
     if (kind === 'listbox' && /^(select one|select|choose|--|please select)?$/i.test(value)) value = '';
     if (kind === 'select') { const o = e.options[e.selectedIndex];
       value = !o || !o.value && /^(select|choose|--|please|$)/i.test(clean(o.text)) || /^(select|choose|--|please)/i.test(clean(o.text)) ? '' : clean(o.text); }
@@ -393,7 +398,7 @@ _RULES = [
     (r'start date|when can you start|available to start|notice period|earliest', 'start'),
     (r'preferred (?:first )?name|name you.?d prefer|prefer(?:red)? to be called', 'preferred_name'),
     (r'^today.?s date|^date\b|^signature date|^date signed', 'today'), (r'^month$', 'month'), (r'^day$', 'day'), (r'^year$', 'year'),
-    (r'phone device type|phone type|device type', 'phone_type'), (r'country phone code|^country code', 'phone_code'),
+    (r'phone device type|phone type|device type', 'phone_type'), (r'country(?:\s*/\s*region)? phone code|^country code|phone (?:country )?code', 'phone_code'),
     (r'city\W{0,3}(?:and|&|/|or)?\W{0,3}(?:state\W{0,3}(?:and|&|/)?\W{0,3})?country', 'city_country'),
     (r'country', 'country'), (r'zip|postal', 'zip'), (r'address line 2|apt|suite', 'skip'), (r'street|address', 'address'),
     (r'\bstate\b|province|county', 'state'), (r'\bcity\b|location|where are you (?:currently |presently |now )?(?:located|based|living)|where do you (?:currently )?live', 'city'),
@@ -597,7 +602,7 @@ def decide(q, answers, contact, ask=None):
     if key == 'phone_type':
         return pick(options, 'Mobile') or pick(options, 'Cell') or pick(options, 'Home') or (options[0] if options else 'Mobile')
     if key == 'phone_code':
-        if not options and kind in ('combobox', 'listbox'):
+        if not options and kind in ('combobox', 'listbox', 'moniker'):
             return 'United States'
         return pick(options, 'United States of America (+1)') or pick(options, 'United States') or pick(options, '+1')
     first, last = split_name(contact.get('name'))
@@ -733,6 +738,35 @@ def _set(scope, q, value):
         _option_scope(scope, el).locator('[role="option"]:visible').nth(texts.index(hit)).click(timeout=4000)
         page.wait_for_timeout(300)
         return True
+    if kind == 'moniker':                              # Workday: type, Enter searches, then pick from what it found
+        _close_lists(page)
+        el.click(timeout=5000)
+        el.fill(str(value)[:40], timeout=3000)
+        el.press('Enter')
+        opts = scope.locator('[data-automation-id="promptOption"]:visible')
+        texts = []
+        for _ in range(6):
+            page.wait_for_timeout(500)
+            texts = [t.strip() for t in opts.all_inner_texts()]
+            if texts:
+                break
+        hit = pick(texts, value) if texts else None
+        if hit is not None:
+            opts.nth(texts.index(hit)).click(timeout=4000)
+            page.wait_for_timeout(500)
+        field = el.locator('xpath=ancestor::*[starts-with(@data-automation-id, "formField-")][1]')
+        held = field.locator('[data-automation-id="selectedItem"]') if field.count() else scope.locator('[data-automation-id="selectedItem"]')
+        try:
+            ok = any(pick([t], value) for t in held.all_inner_texts())
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                el.fill('', timeout=2000)               # never leave search text that reads as an answer
+            except Exception:
+                pass
+            _close_lists(page)
+        return ok
     if kind == 'combobox':
         _close_lists(page)
         el.click(timeout=5000)
@@ -1016,6 +1050,10 @@ def walk_form(page, pdf_path, letter, contact, answers, ask, do_submit, shot_pat
         if nxt is not None and _NEVER_PRESS.search(nxt_text or ''):
             nxt = None
         is_last = nxt is None or _SUBMIT_TEXT.search(nxt_text or '')
+        if is_last and next_button is _wd_next_button and _wd_not_last(scope):
+            _form_shot(page, shot_path)
+            s = _wd_steps(scope)
+            return 'needs_you', f'the form stopped on step {s[0] + 1} of {s[1]}: APEX found no button to the next step', missing
         if is_last:
             _form_shot(page, shot_path)
             if not do_submit:
@@ -1415,12 +1453,38 @@ def _wd_visible(scope, aid):
         return False
 
 
-def _wd_next_button(scope):
-    loc = _wd(scope, 'bottom-navigation-next-button')
+def _wd_steps(scope):
+    """(current, total) from a Workday application's progress bar, or None when it shows none."""
     try:
-        return loc.first if loc.count() and loc.first.is_visible() else None
+        return scope.evaluate("""() => {
+          const bar = document.querySelector('[data-automation-id="progressBar"]');
+          if (!bar) return null;
+          const steps = [...bar.querySelectorAll('li, [data-automation-id^="progressBar"][data-automation-id$="Step"]')];
+          const i = steps.findIndex(s => s.matches('[data-automation-id="progressBarActiveStep"], [aria-current="step"], [aria-current="true"]')
+                                     || s.querySelector('[aria-current="step"], [aria-current="true"]'));
+          return steps.length ? [i, steps.length] : null;
+        }""")
     except Exception:
         return None
+
+
+def _wd_next_button(scope):
+    """Workday's button to the next step. Sites label it differently ("Continue" on the resume step,
+    "Save and Continue" later, "Submit" on Review) and older ones use another id."""
+    for aid in ('bottom-navigation-next-button', 'pageFooterNextButton', 'continueButton'):
+        loc = _wd(scope, aid)
+        try:
+            if loc.count() and loc.first.is_visible():
+                return loc.first
+        except Exception:
+            pass
+    return _button(scope, _NEXT_TEXT)
+
+
+def _wd_not_last(scope):
+    """True when the progress bar shows steps after this one: never the place to press Submit."""
+    s = _wd_steps(scope)
+    return bool(s) and 0 <= s[0] < s[1] - 1
 
 
 _WD_OWN = ('you already have an account on {host}: sign in to it once in the APEX window (its "Forgot your password?" link '

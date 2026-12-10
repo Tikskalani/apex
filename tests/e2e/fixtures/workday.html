@@ -39,6 +39,9 @@
   </div>
 
   <div class="step" id="s1">
+    <div data-automation-id="formField-countryPhoneCode"><label for="pc">Country/Region Phone Code*</label>
+      <div data-automation-id="multiSelectContainer"><div id="pc-held"></div>
+        <input id="pc" data-automation-id="searchBox" type="text" placeholder="Search"></div><div id="pc-opts"></div></div>
     <h2>Autofill with Resume</h2>
     <label for="cv">Resume/CV</label><input id="cv" type="file" data-automation-id="file-upload-input-ref">
   </div>
@@ -133,6 +136,16 @@ document.querySelector('[data-automation-id="createAccountSubmitButton"]').oncli
   STATE.created = { email: document.getElementById('cemail').value, password: pw, bee };
   STATE.signedIn = true; show(1);
 };
+// Workday's search-and-pick box: Enter searches, a click on a result picks it
+document.getElementById('pc').addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter') return;
+  const q = ev.target.value.toLowerCase(), all = ['United States of America (+1)', 'United Kingdom (+44)', 'India (+91)'];
+  document.getElementById('pc-opts').innerHTML = all.filter(a => a.toLowerCase().includes(q))
+    .map(a => `<div role="option"><div data-automation-id="promptOption">${a}</div></div>`).join('');
+  document.querySelectorAll('#pc-opts [data-automation-id="promptOption"]').forEach(o => o.onclick = () => {
+    document.getElementById('pc-held').innerHTML = `<div data-automation-id="selectedItem">${o.textContent}</div>`;
+    document.getElementById('pc-opts').innerHTML = ''; document.getElementById('pc').value = ''; STATE.phoneCode = o.textContent; });
+});
 // listbox buttons
 document.querySelectorAll('button[aria-haspopup="listbox"]').forEach(b => {
   b.onclick = () => {

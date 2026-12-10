@@ -120,3 +120,35 @@ def test_workday_keeps_no_password_for_an_account_it_did_not_make(wd_page, tmp_p
     r = run(dict(kept))
     assert r['status'] == 'needs_you' and 'already have an account' in r['detail']
     assert not page.evaluate('window.STATE.refused'), 'no third sign-in: repeated wrong passwords lock the account'
+
+
+def _run(page, tmp_path, submit=True):
+    return apex_apply.workday_flow(page, FIXTURE.as_uri(), _pdf(tmp_path), '', CONTACT, ANSWERS,
+                                   ask=lambda q, o: 'fine' if not o else None, do_submit=submit, shot_path='',
+                                   logins={}, on_login=lambda *a: None, log=[])
+
+
+def test_workday_finds_a_next_button_without_its_usual_id(wd_page, tmp_path):
+    """Intel's site: the resume step's button says "Continue" and carries another id."""
+    page = wd_page
+    page.add_init_script("document.addEventListener('DOMContentLoaded', () => document.getElementById('next').removeAttribute('data-automation-id'));")
+    r = _run(page, tmp_path, submit=False)
+    assert r['status'] == 'filled' and page.evaluate('window.STATE.step') == 5, r
+
+
+def test_workday_never_submits_from_a_step_before_the_last(wd_page, tmp_path):
+    page = wd_page
+    page.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+        document.querySelector('[data-automation-id="progressBar"]').innerHTML = '<li>Resume</li><li data-automation-id="progressBarActiveStep" id="stepLabel">x</li>'
+            + '<li>Experience</li><li>Questions</li><li>Disclosures</li><li>Identify</li><li>Review</li>';
+        document.getElementById('next').remove(); });""")
+    r = _run(page, tmp_path)
+    assert r['status'] == 'needs_you' and 'step 2 of 7' in r['detail'], r
+    assert page.evaluate('window.STATE.submitted') is False
+
+
+def test_workday_search_and_pick_box_gets_a_picked_item(wd_page, tmp_path):
+    page = wd_page
+    r = _run(page, tmp_path, submit=False)
+    assert page.evaluate('window.STATE.phoneCode') == 'United States of America (+1)', r
+    assert r['status'] == 'filled', r
