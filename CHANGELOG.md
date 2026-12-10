@@ -6,6 +6,13 @@ All notable changes to APEX. Newest first.
 
 ## Unreleased
 
+### Second audit, role fit, replies (2026-12-10)
+
+- **Answers.** "Willing to relocate" no longer answers "do you have plans to relocate in the next 12 months?" or a relocation-assistance notice (both were answered Yes on real forms; neither was accepted). "What city and country will you be working from?" gets city, state and country (it got only the country). A confirmation picture that fails as a full-page capture is taken of the visible page.
+- **Fit by role.** A posting whose role family none of the profile's targets is in loses 15 points; a job that is not engineering at all (a "Counsel, Engineering & AI") loses 40.
+- **Replies are read from the connected mailbox every hour** (`read_replies`, no model): a rejection moves the application to Rejected; an interview request is noted and counts as a reply; a "we received your application" email files a form APEX saw no confirmation on as applied. Each message is handled once; only its sender, subject and day are kept.
+- A form waiting on an emailed security code is tried again by itself once a mailbox is connected.
+
 ### Lean tier: hundreds of applications for about a dollar (2026-12-05)
 
 An Economy kit was still 11 cents because every job paid a writer model to re-tailor the resume, write a letter and re-parse the result, for postings in the same few role families. The Lean tier pays the model once per resume and assembles each application in code.

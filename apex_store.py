@@ -140,6 +140,12 @@ CREATE TABLE IF NOT EXISTS radar (           -- what a day's scanned postings as
     data       TEXT NOT NULL,                  -- {postings, terms: {term: n}, families: {id: n}}
     PRIMARY KEY (owner, profile_id, day)
 );
+CREATE TABLE IF NOT EXISTS seen_mail (       -- messages the reply reader has handled (never the message itself)
+    owner   TEXT NOT NULL DEFAULT '',
+    key     TEXT NOT NULL,                     -- hash of sender, subject and date
+    seen_at TEXT NOT NULL,
+    PRIMARY KEY (owner, key)
+);
 CREATE TABLE IF NOT EXISTS clients (         -- workspaces: one per person an agency works for (owner = id)
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -566,6 +572,29 @@ def mark_ghosted(app_id, *, owner=''):
         _event(conn, app_id, 'ghosted')
         conn.execute('UPDATE applications SET updated_at = ? WHERE id = ? AND owner = ?', (_now(), app_id, owner))
     return True
+
+
+def mail_is_new(key, *, owner=''):
+    """True the first time `key` is seen (and remembers it); False after."""
+    with _db(immediate=True) as conn:
+        cur = conn.execute('INSERT OR IGNORE INTO seen_mail (owner, key, seen_at) VALUES (?,?,?)', (owner, str(key)[:80], _now()))
+        return cur.rowcount == 1
+
+
+def record_reply(app_id, note, *, owner='', status=None):
+    """The employer wrote back about an application: the day is kept (last_reply_on), the note is
+    added, and with `status` the application moves there (forward only is the caller's rule)."""
+    with _db(immediate=True) as conn:
+        r = conn.execute('SELECT notes FROM applications WHERE id = ? AND owner = ?', (app_id, owner)).fetchone()
+        if not r:
+            raise StoreError('application not found')
+        notes = ((r['notes'] or '').rstrip() + '\n' + str(note or '').strip()).strip()[:20_000]
+        conn.execute('UPDATE applications SET last_reply_on = ?, notes = ?, updated_at = ? WHERE id = ? AND owner = ?',
+                     (_today(), notes, _now(), app_id, owner))
+        _event(conn, app_id, 'note')
+    if status:
+        update_application(app_id, {'status': status}, owner=owner)
+    return get_application(app_id, owner=owner)
 
 
 def events_since(since_iso, *, owner=''):

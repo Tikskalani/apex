@@ -383,7 +383,7 @@ _RULES = [
      r'|consulted for|currently (?:work|employed) (?:at|for)|current (?:employee|contractor)|currently an? employee', 'former'),
     (r'employment agreement|non-?compete|post-employment|restrictive covenant', 'restrictions'),
     (r'18 years|at least 18|over 18|legal age', 'adult'),
-    (r'relocat', 'relocate'),
+    (r'(?:willing|open|able|prepared|ready|comfortable)\b[^.?]{0,40}\brelocat', 'relocate'),
     (r'u\.?s\.? person|u\.?s\.? citizen|citizenship|permanent resident|green card', 'us_person'),
     (r'employed by the u\.?s\.? government|government (?:officer|employee)|federal (?:employee|service)|government service', 'gov_employee'),
     (r'which job board|name of (?:the )?job board|job board name|which (?:site|website|source)', 'source_name'),
@@ -394,6 +394,7 @@ _RULES = [
     (r'preferred (?:first )?name|name you.?d prefer|prefer(?:red)? to be called', 'preferred_name'),
     (r'^today.?s date|^date\b|^signature date|^date signed', 'today'), (r'^month$', 'month'), (r'^day$', 'day'), (r'^year$', 'year'),
     (r'phone device type|phone type|device type', 'phone_type'), (r'country phone code|^country code', 'phone_code'),
+    (r'city\W{0,3}(?:and|&|/|or)?\W{0,3}(?:state\W{0,3}(?:and|&|/)?\W{0,3})?country', 'city_country'),
     (r'country', 'country'), (r'zip|postal', 'zip'), (r'address line 2|apt|suite', 'skip'), (r'street|address', 'address'),
     (r'\bstate\b|province|county', 'state'), (r'\bcity\b|location|where are you (?:currently |presently |now )?(?:located|based|living)|where do you (?:currently )?live', 'city'),
     (r'extension|^ext\b', 'skip'),
@@ -588,6 +589,10 @@ def decide(q, answers, contact, ask=None):
                     'city': (f"{city}, {a['state']}" if a['state'] and kind in ('text', 'textarea') and not re.match(r'\s*city\b', label, re.I)
                              else city) or contact.get('location'),
                     'preferred_name': a['preferred_name'] or (contact.get('name') or '').split(' ')[0]}
+    if key == 'city_country':
+        if choice or not city:
+            return None
+        return ', '.join(x for x in (city, a.get('state'), a.get('country')) if x)
     if key in contact_keys:
         val = contact_keys[key]
         if not val:
@@ -918,7 +923,11 @@ def submit(scope, shot_path='', wait=25, button=None):
                 try:
                     page.screenshot(path=shot_path, full_page=True)
                 except Exception:
-                    pass
+                    try:
+                        page.wait_for_timeout(800)
+                        page.screenshot(path=shot_path)      # what is on screen is still proof
+                    except Exception:
+                        pass
             m = _DONE.search(body)
             return 'submitted', (body[max(0, m.start() - 40):m.end() + 120] if m else page.url).strip()
         if _captcha(page):

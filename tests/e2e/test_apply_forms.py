@@ -179,6 +179,19 @@ def test_wrong_answers_real_forms_got_are_impossible_now():
     assert apex_apply.decide(q('How did you hear about us?', 'select', ['Job Board', 'Referral']), a, CONTACT) == 'Job Board'
 
 
+def test_relocation_and_city_country_questions_from_the_second_audit():
+    q = lambda label, kind='text', options=(): {'label': label, 'kind': kind, 'options': list(options), 'required': True}
+    a = {'relocate': 'Yes', 'city': 'Houston', 'state': 'Texas'}
+    yn = ['Yes', 'No']
+    assert apex_apply.decide(q('Are you willing to relocate?', 'select', yn), a, CONTACT) == 'Yes'
+    assert apex_apply.decide(q('Do you have plans to relocate within the next 12 months?*', 'select', yn), a, CONTACT) is None, \
+        'willing to relocate is not planning to: it was answered Yes on a real form'
+    assert apex_apply.decide(q('[Relocation] We will not provide relocation assistance for this role.', 'select', yn), a, CONTACT) is None
+    both = q('What city and country will you be working from if you join our team?')
+    assert apex_apply.decide(both, a, CONTACT) == 'Houston, Texas, United States', 'it got only "United States"'
+    assert apex_apply.decide(q('Country*', 'select', ['United States', 'Canada']), a, CONTACT) == 'United States'
+
+
 def test_questions_real_forms_asked_that_need_no_person():
     q = lambda label, kind, options, required=True: {'label': label, 'kind': kind, 'options': list(options), 'required': required}
     lgbt = q('Do you identify as a member of the LGBT2QIA+ community?*', 'select', ['Yes', 'No', 'I prefer not to answer'])

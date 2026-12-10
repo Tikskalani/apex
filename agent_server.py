@@ -4449,7 +4449,7 @@ def agent_scan(pid, owner=''):
                               'url': j.get('url'), 'source': j.get('source'), 'salary': j.get('salary'),
                               'posted': j.get('posted'), 'posting': posting,
                               'fit': max(0, fit - (8 if ghost['score'] == 2 else 0)) + (3 if j.get('fresh') else 0)
-                                     + freshness(j.get('posted'), today),
+                                     + freshness(j.get('posted'), today) - role_penalty(j.get('title'), prof['targets']),
                               'reasons': {'target': target, 'matched': matched, 'missing': missing,
                                           'full_posting': bool(j.get('text')), 'ghost': ghost, 'fresh': bool(j.get('fresh')),
                                           'website': (j.get('website') or '')[:200], 'publisher': j.get('publisher') or ''}})
@@ -5103,7 +5103,9 @@ def agent_status(pid, owner=''):
     return {'started': STARTED_AT, 'hold': AGENT_HOLD, 'ai_ready': not AI_PROBLEM, 'mailbox': bool(smtp['user'] and smtp['pass']),
             'autostart': autostart(), 'auto_submit': bool(prof.get('auto_submit')), 'active': bool(prof.get('active')),
             'last_scan': prof.get('last_scan') or '', 'scan_hour': AGENT_HOUR, 'sent_today': sent_today, 'sent': sent,
-            'waiting': wait, 'waiting_total': sum(wait.values()), 'browser': apex_apply.available()}
+            'waiting': wait, 'waiting_total': sum(wait.values()), 'browser': apex_apply.available(),
+            'replies': sum(1 for a in store.list_applications(owner=owner)
+                           if a.get('last_reply_on') or a['status'] in ('interview', 'offer', 'rejected'))}
 
 
 def retire_unsendable(pid, owner=''):
@@ -5118,6 +5120,104 @@ def retire_unsendable(pid, owner=''):
             store.update_queue_item(i['id'], owner=owner, status='skipped', kit=dict(kit, attempt=dict(att, status='no_route')))
             n += 1
     return n
+
+
+_NOT_ENGINEERING = re.compile(r'\b(?:counsel|attorney|lawyer|paralegal|recruiter|sourcer|account executive|sales|'
+                              r'business development|marketing manager|copywriter|designer|accountant|controller|'
+                              r'customer success manager|office manager|executive assistant)\b', re.I)
+
+
+def role_penalty(title, targets):
+    """Points taken off a posting's fit for how far its role is from what the profile targets:
+    40 for a job that is not engineering at all (a "Counsel, Engineering & AI" matches on words),
+    15 for an engineering role in a family none of the targets is in (a credit-risk data
+    scientist for someone targeting AI engineering). 0 for the targets' own families."""
+    t = title or ''
+    if _NOT_ENGINEERING.search(t) and not any(_NOT_ENGINEERING.search(x or '') for x in targets or []):
+        return 40
+    fam = apex_domains.family(t)
+    mine = {apex_domains.family(x) for x in targets or []} - {None}
+    return 15 if mine and fam not in mine else 0
+
+
+# ── replies: what employers wrote back, read from the connected mailbox ───────
+_REPLY_KINDS = (
+    ('rejected', re.compile(r"unfortunately|not (?:be )?(?:moving|proceeding) forward|decided (?:not )?to (?:move|proceed|pursue)|"
+                            r"other candidates|not (?:been )?selected|will not be (?:moving|proceeding)|won.t be (?:moving|proceeding)|"
+                            r"position has been filled|no longer (?:under )?consider", re.I)),
+    ('interview', re.compile(r"\binterview\b|schedule (?:a|some|an?)? ?(?:call|time|chat|conversation)|your availability|"
+                             r"phone screen|next step in (?:the|our) (?:process|interview)|would (?:love|like) to (?:chat|speak|talk|connect|meet)|"
+                             r"take.?home|coding (?:challenge|assessment)|technical assessment", re.I)),
+    ('received', re.compile(r"thank(?:s| you) for (?:applying|your (?:application|interest))|(?:received|got) your application|"
+                            r"application (?:has been |was )?(?:received|submitted)", re.I)),
+)
+_NOT_A_REPLY = re.compile(r'security code|verification code|job alert|new jobs? for you|recommended jobs|jobs you may|newsletter|digest|'
+                          r'finish your application|still open|webinar|unsubscribe from', re.I)
+
+
+def classify_reply(subject, body):
+    """'rejected', 'interview', 'received' or '' for one email, by its own words (no model).
+    A confirmation that also says "we will be in touch about an interview" is only 'received'."""
+    text = f'{subject or ""}\n{(body or "")[:1500]}'
+    if _NOT_A_REPLY.search(subject or ''):
+        return ''
+    if _REPLY_KINDS[0][1].search(text):
+        return 'rejected'
+    if _REPLY_KINDS[2][1].search(text):
+        return 'received'
+    return 'interview' if _REPLY_KINDS[1][1].search(text) else ''
+
+
+def read_replies(owner='', fetch=None, days=3):
+    """Read the connected mailbox for what employers wrote back and keep it on the application:
+    a rejection moves it to Rejected; an interview request is noted and counted as a reply (the
+    person reads it and moves it); a "we received your application" for a form APEX saw no
+    confirmation on files that job as applied. Each message is handled once. Only the sender,
+    subject and day are kept, never the message. -> {read, rejected, interview, confirmed}"""
+    import hashlib
+    smtp = _load_smtp_config()
+    if fetch is None and not (smtp['user'] and smtp['pass']):
+        return {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': False}
+    fetch = fetch or (lambda: fetch_recent_emails(smtp['user'], smtp['pass'], host=smtp.get('imap') or 'imap.gmail.com', days=days, limit=80))
+    out = {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': True}
+    apps = [a for a in store.list_applications(owner=owner) if a['status'] in ('applied', 'interview')]
+    waiting = []                                         # forms APEX submitted without seeing them accepted
+    for prof in store.list_profiles(owner=owner):
+        for i in store.list_queue(prof['id'], owner=owner, statuses=('ready',)):
+            if ((i.get('kit') or {}).get('attempt') or {}).get('status') in ('unconfirmed', 'code'):
+                waiting.append(i)
+    me = (smtp.get('user') or '').lower()
+    for e in fetch():
+        sender, subject = e.get('from') or '', e.get('subject') or ''
+        if me and me in sender.lower():
+            continue
+        kind = classify_reply(subject, e.get('body'))
+        if not kind:
+            continue
+        where = _norm(f'{sender} {subject} {(e.get("body") or "")[:400]}')
+        named = lambda company: len(_company_key(company)) >= 3 and re.search(r'\b' + re.escape(_company_key(company)) + r'\b', where)
+        key = hashlib.sha1(f'{sender}|{subject}|{e.get("date")}'.encode('utf-8', 'replace')).hexdigest()
+        app = max((a for a in apps if named(a['company'])), key=lambda a: a['updated_at'], default=None)
+        item = next((i for i in waiting if named(i['company'])), None) if kind == 'received' else None
+        if not (app or item) or not store.mail_is_new(key, owner=owner):
+            continue
+        out['read'] += 1
+        note = f'{_local_today()}: {"Rejection" if kind == "rejected" else "Interview request" if kind == "interview" else "Confirmation"} by email: "{subject[:140]}"'
+        try:
+            if kind == 'received' and item and not app:
+                agent_mark_applied(item['id'], owner)
+                waiting.remove(item)
+                out['confirmed'] += 1
+            elif kind == 'rejected' and app:
+                store.record_reply(app['id'], note, owner=owner, status='rejected')
+                apps.remove(app)
+                out['rejected'] += 1
+            elif kind == 'interview' and app:
+                store.record_reply(app['id'], note + ' (read it and move this application to Interview)', owner=owner)
+                out['interview'] += 1
+        except store.StoreError as err:
+            print(f'  [replies] {err}', flush=True)
+    return out
 
 
 def freshness(posted, today):
@@ -5470,7 +5570,9 @@ def requeue_stalled(pid, owner='', force=False):
             go = (first or force) and bool(re.search(r'greenhouse', text + ' ' + (att.get('url_final') or ''), re.I))
         elif st == 'unconfirmed':                       # Greenhouse never accepted it: the emailed code was not entered
             go = (first or force) and 'greenhouse.io' in (att.get('url_final') or '')
-        elif st in ('error', 'code'):
+        elif st == 'code':
+            go = first or force or smtp_ready()
+        elif st == 'error':
             go = first or force
         else:
             go = False
@@ -6159,6 +6261,15 @@ def job_agent_loop():
                             print(f'  [followups] {owner or "default"}: {r["drafted"]} drafted, {r["sent"]} sent, {len(r["due"])} due, {r["ghosted"]} ghosted', flush=True)
                         except Exception as e:
                             print(f'  [followups] {e}', flush=True)
+                if done.get(('replies', owner)) != (today, hour) and smtp_ready():
+                    done[('replies', owner)] = (today, hour)
+                    try:
+                        r = read_replies(owner)
+                        if r['read']:
+                            print(f'  [replies] {owner or "default"}: {r["rejected"]} rejected, {r["interview"]} interview request(s), '
+                                  f'{r["confirmed"]} confirmed by email', flush=True)
+                    except Exception as e:
+                        print(f'  [replies] {e}', flush=True)
                 if hour >= AGENT_HOUR + 1 and done.get(('digest', owner)) != today and smtp_ready():
                     done[('digest', owner)] = today
                     for prof in store.list_profiles(owner=owner):

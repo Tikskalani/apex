@@ -2579,7 +2579,7 @@ async function agentStatus() {
     const dot = `<span class="tel-dot ${off ? 'warn' : 'live'}"></span>`;
     box.innerHTML = `<div style="display:flex;gap:var(--s3);flex-wrap:wrap;align-items:center">
       <span>${dot}<b>${off ? 'Agent limited' : 'Agent on'}</b>${off ? ': ' + escHtml(off) : ''}</span>
-      <span style="color:var(--fg-2)">scans daily after ${s.scan_hour}:00 · last scan ${escHtml(s.last_scan || 'never')} · ${plural(s.sent_today, 'application', 'applications')} sent today, ${s.sent} in all</span>
+      <span style="color:var(--fg-2)">scans daily after ${s.scan_hour}:00 · last scan ${escHtml(s.last_scan || 'never')} · ${plural(s.sent_today, 'application', 'applications')} sent today, ${s.sent} in all · ${plural(s.replies || 0, 'reply', 'replies')}${s.mailbox ? '' : ' (connect your mailbox below to have replies read)'}</span>
       ${waits.length ? `<span style="color:var(--amber)"><b>Waiting on you:</b> ${escHtml(waits.join(' · '))}</span>` : (s.sent || s.last_scan) ? '<span style="color:var(--green-soft)">Nothing is waiting on you.</span>' : ''}
       ${s.browser ? '' : '<span style="color:var(--amber)">The form filler is not installed: APEX prepares kits but cannot submit.</span>'}</div>`;
   } catch (e) { box.innerHTML = ''; }

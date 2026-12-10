@@ -244,7 +244,7 @@ def test_status_counts_what_waits_and_dead_jobs_leave_the_queue(server, db):
                                                      'detail': 'jobleads.com only has a copy of this posting and no link'})
     s = server.agent_status(pid)
     assert s['waiting'] == {'questions': 2, 'codes': 1, 'bot_checks': 1, 'review': 0, 'other': 1} and s['waiting_total'] == 5
-    assert s['auto_submit'] is True and s['sent'] == 0 and s['mailbox'] is False and s['started']
+    assert s['auto_submit'] is True and s['sent'] == 0 and s['mailbox'] is False and s['started'] and s['replies'] == 0
     assert server.retire_unsendable(pid) == 1 and server.retire_unsendable(pid) == 0
     gone = st.get_queue_item(copy)
     assert gone['status'] == 'skipped' and gone['kit']['attempt']['status'] == 'no_route'
@@ -344,3 +344,49 @@ def test_lean_parts_are_built_once_even_when_the_parse_fails_and_per_profile(ser
     with server._base_lock('', a['id']):                 # one profile building does not block another
         assert server._base_lock('', b['id']).acquire(timeout=1)
         server._base_lock('', b['id']).release()
+
+
+# ── fit by role, replies from the mailbox ─────────────────────────────────────
+
+def test_roles_outside_the_targets_lose_fit(server):
+    targets = ['AI Engineer', 'Forward Deployed Engineer', 'ML Engineer']
+    assert server.role_penalty('Senior Applied AI Engineer, Enterprise AI', targets) == 0
+    assert server.role_penalty('Lead Machine Learning Engineer - Localization', targets) == 0, 'ML Engineer is one of the targets'
+    assert server.role_penalty('Staff Data Scientist - Credit and Lending', targets) == 15
+    assert server.role_penalty('Sr. Counsel - Product, Engineering & AI', targets) == 40
+    assert server.role_penalty('Account Executive, AI', targets) == 40
+    assert server.role_penalty('Account Executive, AI', ['Account Executive']) == 0, 'unless that is what the profile wants'
+
+
+def test_replies_are_read_by_their_own_words(server):
+    c = server.classify_reply
+    assert c('Update on your application', 'Unfortunately we have decided to move forward with other candidates.') == 'rejected'
+    assert c('Thank you for applying to Cresta', 'We received your application and will be in touch about an interview if there is a fit.') == 'received'
+    assert c('Next steps with Acme', 'We would love to chat. Could you share your availability for a phone screen?') == 'interview'
+    assert c('Security code for your application to Cresta', 'code: 12345678') == ''
+    assert c('10 new jobs for you', 'interview tips inside') == '' and c('Lunch?', 'see you at noon') == ''
+
+
+def test_reading_replies_updates_the_tracker_once(server, db):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    acme = st.create_application({'company': 'Acme Robotics', 'role': 'AI Engineer', 'status': 'applied'})[0]
+    globex = st.create_application({'company': 'Globex', 'role': 'AI Engineer', 'status': 'applied'})[0]
+    qid = _ready_item(st, pid, 'Initech', 80, attempt={'status': 'unconfirmed', 'detail': 'no confirmation appeared after Submit', 'missing': []})
+    mails = [
+        {'from': 'Acme Robotics Recruiting <no-reply@greenhouse.io>', 'subject': 'Your application to Acme Robotics', 'date': 'Tue, 8 Dec',
+         'body': 'Unfortunately we will not be moving forward with your application.'},
+        {'from': 'Dana <dana@globex.com>', 'subject': 'Globex: next steps', 'date': 'Tue, 8 Dec', 'body': 'Could you share your availability for an interview next week?'},
+        {'from': 'Initech Careers <jobs@initech.com>', 'subject': 'Thank you for applying to Initech', 'date': 'Tue, 8 Dec', 'body': 'We received your application.'},
+        {'from': 'Hooli <jobs@hooli.com>', 'subject': 'Thank you for applying to Hooli', 'date': 'Tue, 8 Dec', 'body': 'We received your application.'},
+        {'from': 'news@jobboard.com', 'subject': '10 new jobs for you', 'date': 'Tue, 8 Dec', 'body': 'Acme Robotics is hiring. Interview tips inside.'},
+    ]
+    r = server.read_replies(fetch=lambda: mails)
+    assert r == {'read': 3, 'rejected': 1, 'interview': 1, 'confirmed': 1, 'mailbox': True}
+    a = st.get_application(acme['id'])
+    assert a['status'] == 'rejected' and a['last_reply_on'] == st._today() and 'Rejection by email' in a['notes']
+    g = st.get_application(globex['id'])
+    assert g['status'] == 'applied' and g['last_reply_on'] == st._today() and 'Interview request by email' in g['notes'], 'noted, the person moves it'
+    assert st.get_queue_item(qid)['status'] == 'applied', 'the confirmation email filed the unconfirmed form as applied'
+    assert server.read_replies(fetch=lambda: mails)['read'] == 0, 'each message is handled once'
+    assert server.read_replies() == {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': False}, 'no mailbox: nothing is read'
