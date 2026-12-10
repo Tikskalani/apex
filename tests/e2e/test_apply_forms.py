@@ -179,6 +179,19 @@ def test_wrong_answers_real_forms_got_are_impossible_now():
     assert apex_apply.decide(q('How did you hear about us?', 'select', ['Job Board', 'Referral']), a, CONTACT) == 'Job Board'
 
 
+def test_two_questions_the_profile_answers_that_stopped_real_forms():
+    q = lambda label, options: {'label': label, 'kind': 'combobox', 'options': list(options), 'required': True}
+    a = {'authorized': 'Yes', 'sponsorship': 'No'}
+    never = ['I have not previously been employed at Affirm', 'I have been employed at Affirm as a full-time employee',
+             'I have been employed at Affirm as an intern', 'I have been employed at Affirm as a contractor']
+    assert apex_apply.decide(q('Have you previously been employed at Affirm for any length of time?*', never), a, CONTACT) == never[0]
+    assert apex_apply.decide(q('Have you previously worked here?', ['I have not', 'I never applied', 'Yes']), a, CONTACT) is None, 'two ways to say no: the person picks'
+    spons = 'Will you now or in the future require immigration sponsorship by our company to attain or maintain your work authorization in the United States?*'
+    assert apex_apply.decide(q(spons, ['Yes', 'No']), a, CONTACT) == 'No', 'it asks about sponsorship only'
+    both = 'Are you currently legally authorized to work in the country in which this job is located and will not require sponsorship?*'
+    assert apex_apply.decide(q(both, ['Yes', 'No']), a, CONTACT) is None, 'authorization first: still the one question about both facts'
+
+
 def test_a_question_asking_whether_a_human_is_applying_is_never_answered():
     human = {'label': 'Which of the following best describes you?*', 'kind': 'select', 'required': True,
              'options': ['I am a human being', 'I am an AI agent or LLM acting for a candidate']}

@@ -524,7 +524,9 @@ def decide(q, answers, contact, ask=None):
     if not mine:
         # Two kinds of question where a near-miss rule or a model's guess puts a wrong fact on the form
         # (both happened on real forms). They are answered from the profile or left for the person.
-        if _AUTH_RX.search(label) and re.search(r'sponsor|visa', label, re.I):
+        auth, need = _AUTH_RX.search(label), re.search(r'(?:require|need)\w*\b.{0,80}\bsponsor', label, re.I)
+        # "Will you require sponsorship … to maintain your work authorization?" asks only about sponsorship
+        if auth and re.search(r'sponsor|visa', label, re.I) and not (need and need.start() < auth.start()):
             # "authorized to work … without sponsorship?": one question about both facts
             if not re.search(r'without\b.{0,40}\b(?:sponsor|visa)', label, re.I) or not (a.get('authorized') and a.get('sponsorship')):
                 return None
@@ -562,6 +564,9 @@ def decide(q, answers, contact, ask=None):
         if kind in ('combobox', 'listbox') and not options:
             return 'Decline'
         return [dec] if kind == 'checkbox' and dec else dec
+    if key == 'former' and options and _norm(a.get('former')) == 'no' and not pick(options, 'No'):
+        neg = [o for o in options if re.search(r'\b(?:not|never)\b', o, re.I)]      # "I have not previously been employed at …"
+        return neg[0] if len(neg) == 1 else None
     if key == 'today':
         return time.strftime('%m/%d/%Y')
     if key in ('month', 'day', 'year'):
@@ -735,6 +740,7 @@ def _set(scope, q, value):
             el.fill(str(value)[:60], timeout=3000)
         except Exception:
             el.type(str(value)[:60], delay=20)
+        page.wait_for_timeout(250)                       # the list is filtered a moment after the typing
         texts = _visible_options(scope, el=el)
         for _ in range(4):                               # a list fetched as you type (Greenhouse's city box) arrives late
             if texts:
@@ -746,11 +752,20 @@ def _set(scope, q, value):
             el.fill(str(value)[:4], timeout=3000)
             texts = _visible_options(scope, el=el)
             hit = pick(texts, value) if texts else None
-        if hit is None:                                  # never Enter blindly: that picks whatever is first
+        if hit is None:                                  # typing found nothing (some Yes / No lists do not filter): open the whole list
             try:
                 el.fill('', timeout=2000)
             except Exception:
                 pass
+            _close_lists(page)
+            try:
+                el.click(timeout=4000)
+                page.wait_for_timeout(500)
+                texts = _visible_options(scope, el=el)
+                hit = pick(texts, value) if texts else None
+            except Exception:
+                hit = None
+        if hit is None:                                  # never Enter blindly: that picks whatever is first
             _close_lists(page)
             return False
         _option_scope(scope, el).locator('[role="option"]:visible').nth(texts.index(hit)).click(timeout=4000)

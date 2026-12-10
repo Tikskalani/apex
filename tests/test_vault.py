@@ -158,6 +158,14 @@ def test_remote_jobs_must_be_open_to_the_us(server, loc, abroad):
     assert server.foreign_remote(loc) is abroad
 
 
+def test_a_country_in_the_title_counts(server):
+    assert server.foreign_remote('Remote', 'Staff AI Engineer - Grafana AI/ML | Sweden | Remote') is True, 'it was queued and filled'
+    assert server.foreign_remote('', 'Senior AI Engineer | Germany | Remote') is True
+    assert server.foreign_remote('Remote', 'Staff AI Engineer | US | Remote') is False
+    assert server.foreign_remote('Remote', 'Staff AI Engineer | USA or Canada | Remote') is False
+    assert server.foreign_remote('Stockholm', 'AI Engineer') is True
+
+
 def test_the_employers_own_application_link_wins(server):
     j = {'job_apply_link': 'https://www.linkedin.com/jobs/view/1',
          'apply_options': [{'publisher': 'LinkedIn', 'apply_link': 'https://www.linkedin.com/jobs/view/1', 'is_direct': False},

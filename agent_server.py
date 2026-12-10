@@ -4347,7 +4347,7 @@ def _agent_jobs(target, profile):
         jobs += [j for j in fetch_structured_jobs(target, limit=150, location='remote', full=True)['jobs']]
     hands_on = apex_domains.builder(target)          # a builder search proposes builder roles only
     return [j for j in jobs if title_matches(j.get('title') or '', target)
-            and (apex_domains.builder(j.get('title')) or not hands_on) and not foreign_remote(j.get('location'))]
+            and (apex_domains.builder(j.get('title')) or not hands_on) and not foreign_remote(j.get('location'), j.get('title'))]
 
 
 _US = re.compile(r'united\s+states|\busa?\b|u\.s\.|americas|north\s+america|anywhere|global|worldwide|\bremote\s*$', re.I)
@@ -4355,13 +4355,19 @@ _ABROAD = re.compile(
     r'canada|brazil|brasil|mexico|argentina|colombia|chile|peru|latam|united\s+kingdom|\buk\b|england|london|ireland'
     r'|germany|france|spain|portugal|italy|netherlands|poland|romania|ukraine|europe|\bemea\b|\beu\b|india|bangalore'
     r'|bengaluru|pakistan|philippines|singapore|japan|australia|new\s+zealand|\bapac\b|israel|nigeria|kenya|south\s+africa'
-    r'|egypt|turkey|vietnam|indonesia|china|korea|taiwan|uae|dubai', re.I)
+    r'|egypt|turkey|vietnam|indonesia|china|korea|taiwan|uae|dubai|sweden|norway|denmark|finland|switzerland|austria'
+    r'|belgium|czech|hungary|greece|bulgaria|serbia|croatia|estonia|lithuania|latvia|thailand|malaysia|stockholm|berlin'
+    r'|amsterdam|dublin|paris|madrid|toronto|vancouver|sydney|melbourne|tel\s+aviv', re.I)
+_US_NAMED = re.compile(r'united\s+states|\busa?\b|u\.s\.|americas|north\s+america', re.I)
 
 
-def foreign_remote(location):
+def foreign_remote(location, title=''):
     """A posting only open outside the US ("Remote - Brazil", "Toronto, Canada"); one that also
-    lists the US, or says anywhere, is kept."""
-    loc = str(location or '')
+    lists the US, or says anywhere, is kept. Employers that post one opening per country put the
+    country in the title ("Staff AI Engineer | Sweden | Remote"): that counts too."""
+    loc, t = str(location or ''), str(title or '')
+    if _ABROAD.search(t) and not _US_NAMED.search(t):
+        return True
     return bool(_ABROAD.search(loc)) and not _US.search(loc)
 
 
