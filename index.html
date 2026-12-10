@@ -2744,6 +2744,7 @@ async function agQueue() {
     const j = await api('/api/agent/queue?profile=' + encodeURIComponent(AG.pid));
     AG.items = j.items || [];
     if (j.cost) AG.cost = j.cost;
+    AG.hasNote = !!j.has_note;
     const stalled = AG.items.filter(i => i.status === 'ready' && i.kit && i.kit.attempt && !['filled', 'captcha'].includes(i.kit.attempt.status)).length;
     $('ag-retry').style.display = stalled ? '' : 'none';
     if (stalled !== AG.stalled) { AG.stalled = stalled; questionsLoad(); }
@@ -2779,19 +2780,20 @@ function agCard(i) {
     + (arr(r.missing).length ? `<div style="font-size:12.5px;color:var(--fg-3)">Not on your resume: ${escHtml(arr(r.missing).join(', '))}</div>` : '');
   const link = (k.direct_url || i.url) ? `<a class="copy-btn" href="${escHtml(k.direct_url || i.url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : '';
   const recordHtml = rec => { const en = Object.entries(rec || {}); return en.length ? `<details style="margin-top:6px;font-size:12.5px"><summary style="cursor:pointer;color:var(--fg-2)">What APEX entered (${en.length} fields)</summary><div style="display:grid;grid-template-columns:minmax(120px,1fr) 2fr;gap:2px 10px;margin-top:4px">${en.map(([q, a]) => `<span style="color:var(--fg-2)">${escHtml(q)}</span><span>${escHtml(String(a))}</span>`).join('')}</div></details>` : ''; };
+  const noteBtn = (k.outreach || (AG.hasNote && k.resume)) ? `<button class="copy-btn" data-action="agCopy" data-arg="${escHtml(i.id)}" data-what="outreach" title="A short, fact-checked note for a recruiter or someone on the team. You send it: APEX never messages people for you.">Copy referral message</button>` : '';
   let act = '';
   if (i.status === 'proposed') act = `<button class="btn btn-primary btn-sm" data-action="agApplyNow" data-arg="${escHtml(i.id)}">Apply</button><button class="btn btn-sm" data-action="agApprove" data-arg="${escHtml(i.id)}">Prepare only</button><button class="btn btn-sm" data-action="agSkip" data-arg="${escHtml(i.id)}">Skip</button>${link}`;
   else if (i.status === 'approved' || i.status === 'preparing') act = `<span class="spinner"></span><span style="font-size:13px">Tailoring the resume and writing the cover letter…${AG.autoApply.has(i.id) ? ' The application opens when it is ready.' : ''}</span>${link}`;
   else if (i.status === 'ready') act = (k.attempt && k.attempt.status === 'filled' ? `<button class="btn btn-primary btn-sm" data-action="agSubmitNow" data-arg="${escHtml(i.id)}">Submit now</button><button class="btn btn-sm" data-action="agApply" data-arg="${escHtml(i.id)}">Fill again</button>` : `<button class="btn btn-primary btn-sm" data-action="agApply" data-arg="${escHtml(i.id)}">Apply</button>`) + `${link}<button class="copy-btn" data-action="agPdf" data-arg="${escHtml(i.id)}">Resume PDF</button><button class="copy-btn" data-action="agCopy" data-arg="${escHtml(i.id)}" data-what="resume">Copy resume</button>`
     + (k.cover_letter ? `<button class="copy-btn" data-action="agCopy" data-arg="${escHtml(i.id)}" data-what="cover_letter">Copy cover letter</button>` : '')
-    + `<button class="btn btn-sm" data-action="agApplied" data-arg="${escHtml(i.id)}">I submitted it</button><button class="btn btn-sm" data-action="agSkip" data-arg="${escHtml(i.id)}">Skip</button>`;
+    + noteBtn + `<button class="btn btn-sm" data-action="agApplied" data-arg="${escHtml(i.id)}">I submitted it</button><button class="btn btn-sm" data-action="agSkip" data-arg="${escHtml(i.id)}">Skip</button>`;
   else if (i.status === 'failed') act = `<span style="font-size:13px;color:var(--red-soft)">Could not prepare: ${escHtml(k.error || 'unknown error')}</span><button class="btn btn-sm" data-action="agApprove" data-arg="${escHtml(i.id)}">Try again</button>`;
   else if (i.status === 'skipped' && k.attempt) act = `<span style="font-size:13px;color:var(--fg-2)">${k.attempt.status === 'closed'
       ? escHtml(k.attempt.detail || 'The posting is closed.')
       : 'Only a job board\'s copy of this posting was found, with no employer page to apply on. If you find the employer\'s own posting, paste its link under <b>Add jobs by link</b>.'}</span>${link}`;
   else if (i.status === 'applied') act = k.submission
-      ? `<span style="font-size:13px;color:var(--green-soft)">✓ Submitted by APEX ${escHtml(k.submission.at || '')} · in the Tracker</span>${link}` + recordHtml(k.submission.record)
-      : `<span style="font-size:13px;color:var(--green-soft)">Applied · in the Tracker</span>${link}`;
+      ? `<span style="font-size:13px;color:var(--green-soft)">✓ Submitted by APEX ${escHtml(k.submission.at || '')} · in the Tracker</span>${link}${noteBtn}` + recordHtml(k.submission.record)
+      : `<span style="font-size:13px;color:var(--green-soft)">Applied · in the Tracker</span>${link}${noteBtn}`;
   const ATTEMPT = { needs_you: 'needs your answer to: ', captcha: 'the site wants a bot check', invalid: 'the site wants: ',
                     unconfirmed: 'no confirmation seen after Submit', error: '', below_bar: '', filled: '', code: '' };
   let tried = '';

@@ -413,3 +413,43 @@ def test_a_form_at_the_code_step_is_never_sent_twice_blind(server, db, monkeypat
     assert st.get_queue_item(lead)['status'] == 'ready' and st.get_application(old['id'])['status'] == 'applied'
     monkeypatch.setattr(server, '_minutes_since', lambda iso: 45)
     assert server.requeue_stalled(pid) == 1 and waiting() == set(), 'half an hour on with no confirmation in the mailbox: once more'
+
+
+def test_the_referral_note_is_checked_once_and_headed_per_job(server, db, monkeypatch):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'tier': 'lean'})['id']
+    drafts = iter(['I led a team of 40 engineers at Google.', 'I built weekly revenue reporting in SQL. Would you spare 15 minutes?'])
+    wrote = []
+    monkeypatch.setattr(server, 'gpt', lambda system, user, **k: wrote.append(user) or next(drafts))
+    monkeypatch.setattr(server, 'fact_checked', lambda items, *a, **k: ({}, {'note': ['no team of 40 in the resume']}) if 'Google' in items['note']['text']
+                        else ({'note': items['note']['text']}, {}))
+    note = server.referral_note(LEAN_RESUME)
+    assert note.startswith('I built weekly revenue reporting') and len(wrote) == 2 and 'no team of 40' in wrote[1], 'the rejected claim is named to the second draft'
+    monkeypatch.setattr(server, 'gpt', lambda *a, **k: 'Hi [name], I built things.')
+    monkeypatch.setattr(server, 'fact_checked', lambda items, *a, **k: ({'note': items['note']['text']}, {}))
+    assert server.referral_note(LEAN_RESUME) == '', 'a placeholder left in the note: not sendable'
+    item = {'title': 'AI Engineer', 'company': 'Acme', 'profile_id': pid, 'status': 'ready', 'kit': {'resume': 'r'}}
+    assert server.outreach_for(item, note) == 'Hi [name],\n\nI just applied for the AI Engineer role at Acme. ' + note
+    assert server.outreach_for(item, '') == '' and server.with_outreach(item)['kit'].get('outreach') is None, 'no note: no message'
+    st.set_profile_parts(pid, {'key': 'k', 'struct': {'name': 'Jo'}, 'letter': 'L', 'note': note})
+    assert server.with_outreach(item)['kit']['outreach'].endswith(note), 'a kit made before the note existed gets it when shown'
+    assert 'outreach' not in item['kit'], 'and is not changed in place'
+    assert server.with_outreach(dict(item, status='proposed'))['kit'].get('outreach') is None
+
+
+def test_parts_made_before_the_note_get_it_once(server, db, monkeypatch):
+    st = db
+    p = st.save_profile({'name': 'A', 'targets': 'AI Engineer', 'base_resume': LEAN_RESUME, 'tier': 'lean'})
+    calls = {'note': 0, 'letter': 0}
+    monkeypatch.setattr(server, 'profile_base', lambda prof, owner='', log=None: prof['base_resume'])
+    monkeypatch.setattr(server, 'parse_resume_struct', lambda text, model=None: {'name': 'Jo Rivera'})
+    monkeypatch.setattr(server, 'verify_struct', lambda s, text: (s, []))
+    monkeypatch.setattr(server, 'cover_letter', lambda *x, **k: calls.__setitem__('letter', calls['letter'] + 1) or {'letter': 'L', 'withheld': []})
+    monkeypatch.setattr(server, 'referral_note', lambda base: calls.__setitem__('note', calls['note'] + 1) or 'N')
+    server.lean_parts(p)
+    parts = st.get_profile(p['id'])['base_parts']
+    assert parts['note'] == 'N' and calls == {'note': 1, 'letter': 1}
+    st.set_profile_parts(p['id'], {k: v for k, v in parts.items() if k != 'note'})      # as parts made by an earlier release
+    for _ in range(3):
+        server.lean_parts(p)
+    assert st.get_profile(p['id'])['base_parts']['note'] == 'N' and calls == {'note': 2, 'letter': 1}, 'one call, once; the letter is not rewritten'

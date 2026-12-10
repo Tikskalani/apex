@@ -2377,6 +2377,54 @@ def cover_letter(job_title, sector, resume, supported=(), unsupported=(), *, com
     return {'letter': '', 'withheld': bad.get('letter') or ['the model returned an empty letter']}
 
 
+def referral_note(resume):
+    """A short note for someone who works where the candidate just applied (a recruiter, the
+    hiring manager, an engineer on the team), fact-checked like a cover letter. It names no
+    company, title or person, so one note serves every application (outreach_for adds the opening
+    line). '' when no draft passed the check: no note is better than one that claims too much."""
+    sys_p = ('You write the short note a job applicant sends to someone who works at the company they just applied to. '
+             '55-85 words, plain and specific; no flattery, no "I hope this finds you well", no exclamation marks. It '
+             'names NO company, NO job title and NO person, and does not say "I just applied": an opening line with '
+             'those is added separately. Two sentences on the most relevant things the candidate has actually built or '
+             'run, with the numbers the resume gives; then one sentence asking whether they would refer the candidate '
+             'or spare 15 minutes. Return the note only.')
+    usr_p = (f'CANDIDATE RESUME:\n{resume[:8000]}'
+             + (f'\n\nMORE FACTS THE CANDIDATE CONFIRMED (true; use the relevant ones):\n{vault_text()[:4000]}' if vault_text() else '')
+             + f'\n\n{TRUTH_RULE}')
+    bad = {}
+    for attempt in range(2):
+        avoid = ('' if not attempt else '\n\nA previous draft was rejected by a fact check for these claims. Do not make '
+                 'them, or any like them:\n- ' + '\n- '.join(str(p)[:300] for p in bad.get('note') or []))
+        note = _tidy(gpt(sys_p, usr_p + avoid, max_tokens=300, temp=0.4, cache=usr_p))
+        ok, bad = fact_checked({'note': {'text': note, 'evidence': resume + '\n' + vault_text()}}, (), (),
+                               'This item is a short note to an employee of a company the candidate applied to.')
+        if ok.get('note'):
+            return '' if re.search(r'\[[^\]]{0,40}\]', ok['note']) else ok['note']      # a placeholder left in is not sendable
+        if not bad.get('note'):
+            break
+    return ''
+
+
+def outreach_for(item, note):
+    """The message to send to someone at the company of this application: an opening line naming
+    the job (written by code) and the verified note. '' when there is no note."""
+    if not note:
+        return ''
+    role = (item.get('title') or 'the open').strip()
+    where = f' at {item["company"].strip()}' if (item.get('company') or '').strip() else ''
+    return f'Hi [name],\n\nI just applied for the {role} role{where}. {note.strip()}'
+
+
+def with_outreach(item, owner=''):
+    """A queue item as the page gets it: kits made before the note existed get it here (not saved)."""
+    kit = item.get('kit') or {}
+    if item.get('status') in ('ready', 'applied') and kit.get('resume') and not kit.get('outreach'):
+        note = (store.get_profile(item['profile_id'], owner=owner).get('base_parts') or {}).get('note')
+        if note:
+            item = dict(item, kit=dict(kit, outreach=outreach_for(item, note)))
+    return item
+
+
 def verify_linkedin(data, resume, job_title, unsupported=()):
     """Keep only LinkedIn copy the resume backs; skills it does not show are dropped."""
     data = data if isinstance(data, dict) else {}
@@ -4687,6 +4735,16 @@ def _base_lock(owner, pid):
         return _BASE_LOCKS.setdefault((owner, pid), threading.Lock())
 
 
+def _lean_note(base):
+    token = _TIER.set('economy')
+    try:
+        return referral_note(base)
+    except Exception:
+        return ''
+    finally:
+        _TIER.reset(token)
+
+
 @contextlib.contextmanager
 def _metered():
     """A meter of its own for the model calls made inside; they also count on the meter around it."""
@@ -4714,6 +4772,9 @@ def lean_parts(prof, owner='', log=lambda m: None):
         # Made already for this base. A build whose section parse failed is kept too and tried
         # again only on another day, so a failure is not paid for again by every job.
         if parts.get('key') == key and (parts.get('struct') or parts.get('tried') == _local_today()):
+            if 'note' not in parts:                      # parts made before the referral note existed: one call, once
+                store.set_profile_parts(prof['id'], dict(parts, note=_lean_note(base), cost_usd=round(
+                    float(parts.get('cost_usd') or 0) + meter.summary()['usd'], 4)), owner=owner)
             return base, parts.get('struct') or None, parts.get('letter') or ''
         title = (prof.get('targets') or ['the role'])[0]
         token = _TIER.set('economy')
@@ -4730,9 +4791,10 @@ def lean_parts(prof, owner='', log=lambda m: None):
                 letter = ''
         finally:
             _TIER.reset(token)
+        note = _lean_note(base)
         once = round(meter.summary()['usd'] + float(parts.get('cost_usd') or 0) * (parts.get('key') == key), 4)
         store.set_profile_parts(prof['id'], {'key': key, 'struct': struct, 'letter': letter, 'tried': _local_today(),
-                                             'cost_usd': once}, owner=owner)
+                                             'cost_usd': once, 'note': note}, owner=owner)
         log(f'  ✓ Lean parts made once: sections for the PDF{", a cover letter" if letter else ""}' if struct
             else '  ⚠ The resume could not be split into sections today; applications use its text as it is')
         return base, struct, letter
@@ -4755,7 +4817,8 @@ def lean_kit(item, prof, posting, owner=''):
         struct = dict(struct, skills=sk)
     head = f'Re: {item["title"]}' + (f', {item["company"]}' if item.get('company') else '')
     r = item.get('reasons') or {}
-    return {'resume': resume, 'cover_letter': f'{head}\n\n{letter}' if letter else '', 'letter_withheld': [], 'struct': struct,
+    note = (store.get_profile(prof['id'], owner=owner).get('base_parts') or {}).get('note') or ''
+    return {'outreach': outreach_for(item, note), 'resume': resume, 'cover_letter': f'{head}\n\n{letter}' if letter else '', 'letter_withheld': [], 'struct': struct,
             'changes': moved, 'gaps': list(r.get('missing') or [])[:8], 'score_before': None, 'score_after': None}
 
 
@@ -7345,7 +7408,7 @@ class Handler(BaseHTTPRequestHandler):
                 prof = store.get_profile(pid, owner=o)         # 404 unless the profile is in this workspace
                 self._send_json(200, {'items': store.list_queue(pid, owner=o), 'scanning': pid in _AGENT_SCANNING,
                                       'preparing': any(t.is_alive() for t in _AGENT_WORKERS),
-                                      'cost': cost_per_job(prof, o)}); return
+                                      'cost': cost_per_job(prof, o), 'has_note': bool((prof.get('base_parts') or {}).get('note'))}); return
             if method == 'GET' and path == '/api/agent/radar':
                 self._send_json(200, agent_radar(q('profile'), o)); return
             if method == 'GET' and path == '/api/agent/digest':
@@ -7403,7 +7466,7 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=agent_autosubmit, args=(o,), daemon=True).start()
                 self._send_json(200, {'retrying': n}); return
             if method == 'GET' and path == '/api/agent/item':
-                self._send_json(200, {'item': store.get_queue_item(q('id'), owner=o)}); return
+                self._send_json(200, {'item': with_outreach(store.get_queue_item(q('id'), owner=o), o)}); return
             if method == 'POST' and path == '/api/agent/profiles':
                 self._send_json(200, {'profile': store.save_profile(b, owner=o)}); return
             if method == 'POST' and path == '/api/agent/profiles/delete':
