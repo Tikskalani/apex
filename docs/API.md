@@ -423,7 +423,7 @@ The job agent (`/api/agent/*`, JSON, local only):
 | GET | `/api/agent/report` | `?profile=` | The client report as data: `{client, profile, targets, period, submitted, replies, followups, needs, upcoming, ghosts, gaps, postings, funnel, median_days_to_reply, recommendations}`; `GET /report?profile=&client=` renders it as a printable page |
 | POST | `/api/agent/report/send` | `profile`, `to` | `{"sent": true, "to"}` |
 | POST | `/api/agent/code` | `id`, `code` | The security code a site emailed (Greenhouse): typed into the application APEX left open, which is then resubmitted. Same response shape as `/api/agent/apply` |
-| GET | `/api/agent/status` | `?profile=` | `{started, hold, ai_ready, mailbox, autostart {supported, enabled}, auto_submit, active, last_scan, scan_hour, sent_today, sent, waiting {questions, codes, bot_checks, review, other}, waiting_total, browser, replies}` |
+| GET | `/api/agent/status` | `?profile=` | `{started, hold, ai_ready, mailbox, autostart {supported, enabled}, auto_submit, active, last_scan, scan_hour, sent_today, sent, waiting {questions, codes, bot_checks, review, other}, waiting_total, browser, replies, spent_usd, once_usd}` |
 | POST | `/api/system/keys` | `anthropic`, `openai`, `jsearch` (any) | Local only. Checks and saves API keys (encrypted), applies them without a restart. `{saved, ai_ready, jsearch, model}`; never returns a key |
 | POST | `/api/system/mailbox` | `user`, `password` (app password), `host` (optional IMAP host) | Local only. Checks reading and sending, then saves. `{ok, reading, sending, error}` |
 | GET, POST | `/api/system/autostart` | POST: `enabled` | Local only, Windows. `{supported, enabled}`: whether APEX starts at sign-in |

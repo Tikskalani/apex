@@ -179,6 +179,18 @@ def test_wrong_answers_real_forms_got_are_impossible_now():
     assert apex_apply.decide(q('How did you hear about us?', 'select', ['Job Board', 'Referral']), a, CONTACT) == 'Job Board'
 
 
+def test_a_question_asking_whether_a_human_is_applying_is_never_answered():
+    human = {'label': 'Which of the following best describes you?*', 'kind': 'select', 'required': True,
+             'options': ['I am a human being', 'I am an AI agent or LLM acting for a candidate']}
+    saved = {'custom': {apex_apply._norm(human['label']): 'I am a human being'}}
+    asked = []
+    assert apex_apply.decide(human, saved, CONTACT, ask=lambda *a: asked.append(a) or 'I am a human being') is None and asked == [], \
+        'not by a rule, a saved answer or a model: it was answered "I am a human being" on a real form'
+    assert apex_apply.asks_if_human('Are you a robot?') and apex_apply.asks_if_human('Please confirm you are not a robot')
+    tools = ['I design or automate workflows with AI tools (e.g., building agents)', 'I use AI tools occasionally', 'I do not use AI tools']
+    assert not apex_apply.asks_if_human('Which of the following best describes how you use AI tools today?*', tools)
+
+
 def test_relocation_and_city_country_questions_from_the_second_audit():
     q = lambda label, kind='text', options=(): {'label': label, 'kind': kind, 'options': list(options), 'required': True}
     a = {'relocate': 'Yes', 'city': 'Houston', 'state': 'Texas'}

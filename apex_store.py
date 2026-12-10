@@ -581,7 +581,7 @@ def mail_is_new(key, *, owner=''):
         return cur.rowcount == 1
 
 
-def record_reply(app_id, note, *, owner='', status=None):
+def record_reply(app_id, note, *, owner='', status=None, replied=True):
     """The employer wrote back about an application: the day is kept (last_reply_on), the note is
     added, and with `status` the application moves there (forward only is the caller's rule)."""
     with _db(immediate=True) as conn:
@@ -589,8 +589,8 @@ def record_reply(app_id, note, *, owner='', status=None):
         if not r:
             raise StoreError('application not found')
         notes = ((r['notes'] or '').rstrip() + '\n' + str(note or '').strip()).strip()[:20_000]
-        conn.execute('UPDATE applications SET last_reply_on = ?, notes = ?, updated_at = ? WHERE id = ? AND owner = ?',
-                     (_today(), notes, _now(), app_id, owner))
+        conn.execute('UPDATE applications SET last_reply_on = COALESCE(?, last_reply_on), notes = ?, updated_at = ?'
+                     ' WHERE id = ? AND owner = ?', (_today() if replied else None, notes, _now(), app_id, owner))
         _event(conn, app_id, 'note')
     if status:
         update_application(app_id, {'status': status}, owner=owner)

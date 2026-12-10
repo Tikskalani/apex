@@ -165,7 +165,7 @@ CODE_PAGE = """<!doctype html><html><body><h1>Machine Learning Engineer II</h1>
       }
       const code = [...document.querySelectorAll('[id^=security-input]')].map(b => b.value).join('');
       if (code !== 'nIFLfjy3') return;
-      window.CODE = code; document.body.innerHTML = '<p>Thank you for applying.</p>';
+      setTimeout(() => { window.CODE = code; document.body.innerHTML = '<p>Thank you for applying.</p>'; }, 2500);   // the real site takes seconds
     }
   </script>
 </body></html>"""
@@ -203,10 +203,14 @@ def test_an_emailed_security_code_is_a_step_not_a_dead_end(pg, tmp_path):
     assert r['status'] == 'code' and 'security code' in r['detail'], r
     boxes = apex_apply._code_boxes(page)
     assert len(boxes) == 8
+    for box, ch in zip(boxes, 'WRONG123'):
+        box.fill(ch)
+    status, detail = apex_apply.submit(page, wait=4, after_code=True)
+    assert status == 'code' and 'not accepted' in detail, 'a wrong code: the site still asks'
     for box, ch in zip(boxes, 'nIFLfjy3'):
         box.fill(ch)
-    status, _detail = apex_apply.submit(page, str(tmp_path / 'x_confirmation.png'))
-    assert status == 'submitted'
+    status, _detail = apex_apply.submit(page, str(tmp_path / 'x_confirmation.png'), after_code=True)
+    assert status == 'submitted', 'the boxes are still showing while the site takes the application: that is not "waiting on a code"'
     assert (tmp_path / 'x_confirmation.png').exists()
 
 

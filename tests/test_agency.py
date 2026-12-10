@@ -13,10 +13,10 @@ def db(server, tmp_path, monkeypatch):
     return server.store
 
 
-def _ready_item(st, pid, company, fit, score_before=60, score_after=70, attempt=None):
-    st.add_queue_items(pid, [{'title': 'AI Engineer', 'company': company, 'url': f'https://jobs.ashbyhq.com/{company.lower()}/1',
+def _ready_item(st, pid, company, fit, score_before=60, score_after=70, attempt=None, title='AI Engineer'):
+    st.add_queue_items(pid, [{'title': title, 'company': company, 'url': f'https://jobs.ashbyhq.com/{company.lower()}/{1 if title == "AI Engineer" else len(title)}',
                               'posting': 'p' * 700, 'fit': fit, 'reasons': {}}])
-    i = next(x for x in st.list_queue(pid) if x['company'] == company)
+    i = next(x for x in st.list_queue(pid) if x['company'] == company and x['title'] == title)
     kit = {'resume': 'r', 'cover_letter': 'c', 'struct': {'name': 'Jo Rivera'}, 'score_before': score_before, 'score_after': score_after}
     if attempt:
         kit['attempt'] = attempt
@@ -76,8 +76,8 @@ def test_stalled_applications_go_again_when_their_cause_is_gone(server, db):
     qs = server.agent_questions(pid)['questions']
     assert [(r['question'], r['options'], r['jobs'], r['answer']) for r in qs] == [(q, ['0-2', '3-5', '6+'], ['Asked: AI Engineer'], '')], \
         'only real questions are asked, each with its choices'
-    assert server.requeue_stalled(pid) == 3 and has() == {'Asked', 'Other', 'Copy'}, \
-        'once per release: the score hold, the Greenhouse form and the unentered code; never a maybe-submitted form elsewhere'
+    assert server.requeue_stalled(pid) == 2 and has() == {'Asked', 'Other', 'Copy', 'Code'}, \
+        'once per release: the score hold and the Greenhouse form; never a maybe-submitted form, here or elsewhere'
     for i in (held, gh, code):
         st.update_queue_item(i, kit=dict(st.get_queue_item(i)['kit'], attempt={'status': 'error', 'detail': 'again', 'missing': []}))
     st.update_queue_item(code, kit=dict(st.get_queue_item(code)['kit'], attempt={'status': 'unconfirmed', 'detail': 'x', 'missing': [],
@@ -244,7 +244,7 @@ def test_status_counts_what_waits_and_dead_jobs_leave_the_queue(server, db):
                                                      'detail': 'jobleads.com only has a copy of this posting and no link'})
     s = server.agent_status(pid)
     assert s['waiting'] == {'questions': 2, 'codes': 1, 'bot_checks': 1, 'review': 0, 'other': 1} and s['waiting_total'] == 5
-    assert s['auto_submit'] is True and s['sent'] == 0 and s['mailbox'] is False and s['started'] and s['replies'] == 0
+    assert s['auto_submit'] is True and s['sent'] == 0 and s['mailbox'] is False and s['started'] and s['replies'] == 0 and s['spent_usd'] == 0 and s['once_usd'] == 0
     assert server.retire_unsendable(pid) == 1 and server.retire_unsendable(pid) == 0
     gone = st.get_queue_item(copy)
     assert gone['status'] == 'skipped' and gone['kit']['attempt']['status'] == 'no_route'
@@ -388,5 +388,28 @@ def test_reading_replies_updates_the_tracker_once(server, db):
     g = st.get_application(globex['id'])
     assert g['status'] == 'applied' and g['last_reply_on'] == st._today() and 'Interview request by email' in g['notes'], 'noted, the person moves it'
     assert st.get_queue_item(qid)['status'] == 'applied', 'the confirmation email filed the unconfirmed form as applied'
+    filed = next(a for a in st.list_applications() if a['company'] == 'Initech')
+    assert 'Confirmation by email' in filed['notes'] and not filed['last_reply_on'], 'a confirmation is proof, not a reply'
     assert server.read_replies(fetch=lambda: mails)['read'] == 0, 'each message is handled once'
     assert server.read_replies() == {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': False}, 'no mailbox: nothing is read'
+
+
+def test_a_form_at_the_code_step_is_never_sent_twice_blind(server, db, monkeypatch):
+    """2026-12-08: employers confirmed seven applications APEX had left at "waiting on a code", and a retry sent one twice."""
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    code = {'status': 'code', 'detail': 'the site emailed you a security code', 'missing': [], 'url_final': 'https://job-boards.greenhouse.io/acme/jobs/1'}
+    lead = _ready_item(st, pid, 'Acme', 80, attempt=dict(code), title='Lead Forward Deployed Engineer (AI Enablement)')
+    plat = _ready_item(st, pid, 'Acme', 80, attempt=dict(code), title='Senior Software Engineer, AI & Science Platform')
+    old = st.create_application({'company': 'Acme', 'role': 'Senior Forward Deployed Engineer', 'status': 'applied'})[0]
+    waiting = lambda: {i['title'][:4] for i in st.list_queue(pid, statuses=('ready',)) if (i['kit'] or {}).get('attempt')}
+    assert server.requeue_stalled(pid) == 0 and waiting() == {'Lead', 'Seni'}, 'no mailbox: APEX cannot know, so it does not send again'
+    mails = [{'from': 'no-reply@us.greenhouse-mail.io', 'subject': 'Thank you for your interest in joining Acme', 'date': 'd1',
+              'body': 'Hi Jo, We have received your application for our Senior Software Engineer, AI &amp; Science Platform role and are reviewing it.'}]
+    monkeypatch.setattr(server, 'smtp_ready', lambda: True)
+    monkeypatch.setattr(server, 'read_replies', lambda owner='', fetch=None, _r=server.read_replies: _r(owner, fetch=lambda: mails))
+    assert server.requeue_stalled(pid) == 0, 'mailbox read, but the form is minutes old: its confirmation may still be on the way'
+    assert st.get_queue_item(plat)['status'] == 'applied', 'the confirmation names the role: that job is filed, though another Acme job is tracked'
+    assert st.get_queue_item(lead)['status'] == 'ready' and st.get_application(old['id'])['status'] == 'applied'
+    monkeypatch.setattr(server, '_minutes_since', lambda iso: 45)
+    assert server.requeue_stalled(pid) == 1 and waiting() == set(), 'half an hour on with no confirmation in the mailbox: once more'

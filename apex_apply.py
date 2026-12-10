@@ -491,11 +491,24 @@ def custom_answer(label, custom):
     return best if score >= 0.8 else None
 
 
+def asks_if_human(label, options=()):
+    """A question that asks whether a person or a program is filling in the form ("Which best
+    describes you? I am a human being / I am an AI agent"). APEX is a program: it never answers
+    one, by rule, by a saved answer or by a model. The person opens that form."""
+    opts = ' | '.join(map(str, options or []))
+    if re.search(r'\bare you (?:a |an )?(?:human|robot|bot|ai)\b|\bnot a robot\b|\bhuman or\b', label or '', re.I):
+        return True
+    return bool(re.search(r'\bhuman\b', opts, re.I)
+                and re.search(r'\b(?:bot|robot|ai agent|ai assistant|ai system|ai model|llm|language model|automated)\b', opts, re.I))
+
+
 def decide(q, answers, contact, ask=None):
     """The answer to one question: a string (or, for a checkbox group, a list of options), or
     None when it cannot be answered from what the candidate gave. Free text and unmatched
     choices go to `ask(question, options)` (the server's fact-checked model answer)."""
     label, kind, options = q['label'], q['kind'], q.get('options') or []
+    if asks_if_human(label, options):
+        return None
     flat = ' '.join(re.sub(r'[^\w/+.\-\s]', ' ', label).split())         # "current (or most recent) company"
     key = next((k for rx, k in _RULES if rx.search(label) or rx.search(flat)), None)
     if key is None and options:                        # a long survey sentence: the options say what it asks
@@ -897,11 +910,14 @@ def _code_boxes(scope):
         return []
 
 
-def submit(scope, shot_path='', wait=25, button=None):
+def submit(scope, shot_path='', wait=25, button=None, after_code=False):
     """Press Submit and confirm the site accepted it. Returns (status, detail): 'submitted'
     (detail: the confirmation text), 'captcha' (a bot check is showing: left for the person),
     'invalid' (the site flagged fields: their messages), 'code' (the site emailed a security code
-    it wants before it accepts the application: enter_code finishes it) or 'unconfirmed'."""
+    it wants before it accepts the application: enter_code finishes it) or 'unconfirmed'.
+    after_code: the code was just typed, so its boxes are still on the page while the site takes
+    the application (seconds); they mean "not accepted" only if they are still there at the end.
+    (Without this, five applications employers received on 2026-12-08 were recorded as waiting.)"""
     page = _page_of(scope)
     btn = button
     if btn is None:
@@ -932,8 +948,10 @@ def submit(scope, shot_path='', wait=25, button=None):
             return 'submitted', (body[max(0, m.start() - 40):m.end() + 120] if m else page.url).strip()
         if _captcha(page):
             return 'captcha', 'a bot check (CAPTCHA) is showing'
-        if _code_boxes(scope):
+        if not after_code and _code_boxes(scope):
             return 'code', 'the site emailed you a security code; the application is sent once it is entered'
+    if after_code and _code_boxes(scope):
+        return 'code', 'the site still asks for a security code: the one entered was not accepted'
     errs = _errors(scope)
     return ('invalid', '; '.join(errs)) if errs else ('unconfirmed', 'no confirmation appeared after Submit')
 
@@ -1624,7 +1642,7 @@ def enter_code(url, code, shot_path=''):
         else:
             boxes[0].fill(code, timeout=3000)
         page.wait_for_timeout(400)
-        status, detail = submit(scope, shot_path)
+        status, detail = submit(scope, shot_path, after_code=True)
         r = {'status': status, 'detail': detail, 'url': page.url, 'missing': []}
         if status == 'submitted':
             page.close()

@@ -11,7 +11,10 @@ All notable changes to APEX. Newest first.
 - **Answers.** "Willing to relocate" no longer answers "do you have plans to relocate in the next 12 months?" or a relocation-assistance notice (both were answered Yes on real forms; neither was accepted). "What city and country will you be working from?" gets city, state and country (it got only the country). A confirmation picture that fails as a full-page capture is taken of the visible page.
 - **Fit by role.** A posting whose role family none of the profile's targets is in loses 15 points; a job that is not engineering at all (a "Counsel, Engineering & AI") loses 40.
 - **Replies are read from the connected mailbox every hour** (`read_replies`, no model): a rejection moves the application to Rejected; an interview request is noted and counts as a reply; a "we received your application" email files a form APEX saw no confirmation on as applied. Each message is handled once; only its sender, subject and day are kept.
-- A form waiting on an emailed security code is tried again by itself once a mailbox is connected.
+- **"Are you a human?" is never answered.** A form that asks whether a person or a program is applying (it was answered "I am a human being" once) is left for the person: no rule, saved answer or model fills it.
+- **Lean cost is measured.** What building the lean parts cost is metered and kept with them (`base_parts.cost_usd`); the status strip shows AI usage so far: every kit and answer of the profile plus that one-time cost.
+- **An entered security code is waited on.** After the code was typed APEX looked at the page one second later, saw the code boxes still there and recorded "waiting on a code" while the site was accepting the application. It now waits for the confirmation.
+- **A form at the security-code step is never sent twice blind.** Employers' emails showed seven of the nine applications APEX had left "waiting on a code" on 2026-12-08 were received, and a retry sent one of them twice. Such a form now goes again only after the connected mailbox was read and, half an hour on, holds no confirmation; with no mailbox, only when the person asks. A confirmation that names its role files that job, also when another job at the company is already tracked.
 
 ### Lean tier: hundreds of applications for about a dollar (2026-12-05)
 

@@ -13,7 +13,7 @@ Run: python agent_server.py   then open http://localhost:7842/
 See CLAUDE.md (rules and architecture) and docs/API.md (every route and event).
 """
 
-import json, time, re, socket, threading, traceback, base64, uuid, os
+import json, time, re, socket, threading, traceback, base64, uuid, os, contextlib
 import xml.etree.ElementTree as ET
 import html as html_lib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -4681,11 +4681,26 @@ def _base_lock(owner, pid):
         return _BASE_LOCKS.setdefault((owner, pid), threading.Lock())
 
 
+@contextlib.contextmanager
+def _metered():
+    """A meter of its own for the model calls made inside; they also count on the meter around it."""
+    outer, meter = _RUN_METER.get(), Meter()
+    _RUN_METER.set(meter)
+    try:
+        yield meter
+    finally:
+        _RUN_METER.set(outer)
+        if outer is not None:
+            with outer.lock:
+                outer.calls, outer.usd = outer.calls + meter.calls, outer.usd + meter.usd
+                outer.tokens_in, outer.tokens_out = outer.tokens_in + meter.tokens_in, outer.tokens_out + meter.tokens_out
+
+
 def lean_parts(prof, owner='', log=lambda m: None):
     """What the lean tier makes ONCE per resume and then reuses for every job: the optimized
     base (profile_base, on MODEL), its sections for the PDF, and a fact-checked cover letter
     for the profile's first target that names no company. -> (base, struct, letter)."""
-    with _base_lock(owner, prof['id']):
+    with _base_lock(owner, prof['id']), _metered() as meter:
         prof = store.get_profile(prof['id'], owner=owner)
         base = profile_base(prof, owner, log)
         key = 'v2:' + base_key(prof)
@@ -4709,7 +4724,9 @@ def lean_parts(prof, owner='', log=lambda m: None):
                 letter = ''
         finally:
             _TIER.reset(token)
-        store.set_profile_parts(prof['id'], {'key': key, 'struct': struct, 'letter': letter, 'tried': _local_today()}, owner=owner)
+        once = round(meter.summary()['usd'] + float(parts.get('cost_usd') or 0) * (parts.get('key') == key), 4)
+        store.set_profile_parts(prof['id'], {'key': key, 'struct': struct, 'letter': letter, 'tried': _local_today(),
+                                             'cost_usd': once}, owner=owner)
         log(f'  ✓ Lean parts made once: sections for the PDF{", a cover letter" if letter else ""}' if struct
             else '  ⚠ The resume could not be split into sections today; applications use its text as it is')
         return base, struct, letter
@@ -5079,9 +5096,10 @@ def agent_status(pid, owner=''):
     smtp = _load_smtp_config()
     wait = {'questions': 0, 'codes': 0, 'bot_checks': 0, 'review': 0, 'other': 0}
     asked = set()
-    today, sent_today, sent = _local_today(), 0, 0
+    today, sent_today, sent, spent = _local_today(), 0, 0, 0.0
     for i in store.list_queue(pid, owner=owner):
         k = i.get('kit') or {}
+        spent += float(k.get('cost_usd') or 0)
         if i['status'] == 'applied':
             sent += 1
             sent_today += (k.get('submission') or {}).get('day') == today
@@ -5104,6 +5122,7 @@ def agent_status(pid, owner=''):
             'autostart': autostart(), 'auto_submit': bool(prof.get('auto_submit')), 'active': bool(prof.get('active')),
             'last_scan': prof.get('last_scan') or '', 'scan_hour': AGENT_HOUR, 'sent_today': sent_today, 'sent': sent,
             'waiting': wait, 'waiting_total': sum(wait.values()), 'browser': apex_apply.available(),
+            'spent_usd': round(spent, 4), 'once_usd': float((prof.get('base_parts') or {}).get('cost_usd') or 0),
             'replies': sum(1 for a in store.list_applications(owner=owner)
                            if a.get('last_reply_on') or a['status'] in ('interview', 'offer', 'rejected'))}
 
@@ -5194,18 +5213,24 @@ def read_replies(owner='', fetch=None, days=3):
         kind = classify_reply(subject, e.get('body'))
         if not kind:
             continue
-        where = _norm(f'{sender} {subject} {(e.get("body") or "")[:400]}')
+        where = _norm(html_lib.unescape(f'{sender} {subject} {(e.get("body") or "")[:1500]}'))
         named = lambda company: len(_company_key(company)) >= 3 and re.search(r'\b' + re.escape(_company_key(company)) + r'\b', where)
         key = hashlib.sha1(f'{sender}|{subject}|{e.get("date")}'.encode('utf-8', 'replace')).hexdigest()
         app = max((a for a in apps if named(a['company'])), key=lambda a: a['updated_at'], default=None)
-        item = next((i for i in waiting if named(i['company'])), None) if kind == 'received' else None
-        if not (app or item) or not store.mail_is_new(key, owner=owner):
+        item = None
+        if kind == 'received':                           # which of the forms waiting at that company: the role it names
+            cands = [i for i in waiting if named(i['company'])]
+            item = next((i for i in cands if len(_norm(i['title'])) >= 6 and _norm(i['title']) in where), None)
+            if item is None and cands and (len(cands) == 1 or not re.search(r'\b(?:role|position|opening)\b', where)):
+                item = cands[0]
+        if not (item if kind == 'received' else app) or not store.mail_is_new(key, owner=owner):
             continue
         out['read'] += 1
         note = f'{_local_today()}: {"Rejection" if kind == "rejected" else "Interview request" if kind == "interview" else "Confirmation"} by email: "{subject[:140]}"'
         try:
-            if kind == 'received' and item and not app:
-                agent_mark_applied(item['id'], owner)
+            if kind == 'received':
+                filed = agent_mark_applied(item['id'], owner)
+                store.record_reply(filed['id'], note, owner=owner, replied=False)
                 waiting.remove(item)
                 out['confirmed'] += 1
             elif kind == 'rejected' and app:
@@ -5500,7 +5525,9 @@ def stalled_questions(att):
     """The real questions an attempt stopped on (not "no form found" and the like)."""
     if (att or {}).get('status') not in ('needs_you', 'invalid'):
         return []
-    return [m for m in att.get('missing') or [] if m and not _NOT_A_QUESTION.search(m)]
+    asked = att.get('questions') or {}
+    return [m for m in att.get('missing') or [] if m and not _NOT_A_QUESTION.search(m)
+            and not apex_apply.asks_if_human(m, (asked.get(m) or {}).get('options'))]    # only the person can say they are one
 
 
 def agent_questions(pid, owner=''):
@@ -5543,13 +5570,33 @@ def agent_answer(pid, answers, owner=''):
     return {'saved': len(custom), 'retrying': n}
 
 
+def _minutes_since(iso):
+    from datetime import datetime, timezone
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(iso))).total_seconds() / 60
+    except (TypeError, ValueError):
+        return 0
+
+
 def requeue_stalled(pid, owner='', force=False):
     """Clear the attempt of prepared jobs that can go now, so the agent applies again:
     - questions the person has since answered (any time, up to 4 tries);
     - once per release (APPLY_REV), the ways an earlier release stalled: held for a tailored
       score, a Greenhouse form it could not open, an emailed code it never entered, a timeout.
     force=True retries everything that is not waiting on an unanswered question or a bot check.
-    Never retries a submitted or possibly-submitted application on another site. Returns the count."""
+    Never retries a submitted or possibly-submitted application on another site. A Greenhouse
+    form that asked for an emailed code (or showed no confirmation) is often already with the
+    employer (2026-12-08: seven of nine were, and one went twice), so it goes again only after
+    the connected mailbox was read and, half an hour on, holds no confirmation for it; with no
+    mailbox, only when the person asks (force). Returns the count."""
+    checked = False
+    if smtp_ready():
+        try:
+            read_replies(owner)                          # a confirmation files the job as applied: nothing to retry
+            checked = True
+        except Exception as e:
+            print(f'  [replies] {e}', flush=True)
+    resend = lambda i: force or (checked and _minutes_since(i.get('updated_at')) >= 30)
     prof = store.get_profile(pid, owner=owner)
     custom = (prof.get('answers') or {}).get('custom') or {}
     bar = int(prof.get('min_fit_submit') if prof.get('min_fit_submit') is not None else 55)
@@ -5569,9 +5616,9 @@ def requeue_stalled(pid, owner='', force=False):
         elif st in ('needs_you', 'invalid'):
             go = (first or force) and bool(re.search(r'greenhouse', text + ' ' + (att.get('url_final') or ''), re.I))
         elif st == 'unconfirmed':                       # Greenhouse never accepted it: the emailed code was not entered
-            go = (first or force) and 'greenhouse.io' in (att.get('url_final') or '')
+            go = resend(i) and 'greenhouse.io' in (att.get('url_final') or '')
         elif st == 'code':
-            go = first or force or smtp_ready()
+            go = resend(i)
         elif st == 'error':
             go = first or force
         else:
