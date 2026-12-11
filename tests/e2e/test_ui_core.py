@@ -609,7 +609,11 @@ def test_inbox_reply_moves_a_tracked_application_and_prep_pack(ui, app):
     page.click('#ix-scan')
     page.click('#ix-results [data-action="ixUpdate"]')
     expect(page.locator('#pp-modal')).to_be_visible()
-    st, j = call(app, 'GET', '/api/application?id=' + aid)
+    for _ in range(20):                    # the modal opens before the update request returns: wait for the store
+        st, j = call(app, 'GET', '/api/application?id=' + aid)
+        if j['application']['status'] == 'interview':
+            break
+        page.wait_for_timeout(250)
     assert j['application']['status'] == 'interview' and 'Interview next week' in j['application']['notes']
     page.evaluate('r => { document.getElementById("resume-text").value = r; }', 'Data analyst. Built dashboards for 40 managers at Brightline. ' * 4)
     page.click('#pp-prep-btn')
