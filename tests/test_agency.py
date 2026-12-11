@@ -565,3 +565,12 @@ def test_a_long_scraped_field_is_shortened_not_a_failed_scan(server, db):
     assert n == 2, '2026-12-11: one Workday posting open in 30 cities failed the whole scan'
     loc = next(i for i in st.list_queue(pid) if i['title'] == 'AI Engineer')['location']
     assert len(loc) == 200 and loc.endswith('…')
+
+
+def test_a_posting_open_only_in_several_countries_abroad_is_foreign(server):
+    f = server.foreign_remote
+    assert f('Netherlands, Remote; Germany, Remote; France, Remote'), '2026-12-11: NVIDIA, proposed because the list ended in "Remote"'
+    assert not f('US, CA, Santa Clara; US, Remote')
+    assert not f('Toronto, Canada; Remote')
+    assert not f('Munich; Austin, TX and 3 more')
+    assert not f('Remote') and f('Remote - Brazil')

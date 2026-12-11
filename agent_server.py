@@ -4559,6 +4559,9 @@ def foreign_remote(location, title=''):
     loc, t = str(location or ''), str(title or '')
     if _ABROAD.search(t) and not _US_NAMED.search(t):
         return True
+    places = [p for p in re.split(r';|\s+and\s+\d+\s+more\b', loc) if p.strip()]
+    if len(places) > 1:                               # "Netherlands, Remote; France, Remote": each place on its own
+        return all(_ABROAD.search(p) and not _US.search(re.sub(r',?\s*remote\s*$', '', p, flags=re.I)) for p in places)
     return bool(_ABROAD.search(loc)) and not _US.search(loc)
 
 
