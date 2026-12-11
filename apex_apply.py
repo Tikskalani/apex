@@ -1766,6 +1766,32 @@ def _open_tab(ctx, url):
     return same[0] if len(same) == 1 else None
 
 
+_WD_ACTIVATE = re.compile(r'https://([a-z0-9-]+\.wd\d+\.myworkdayjobs\.com)/[^\s"<>]*?/activate/[A-Za-z0-9]+/?(?:\?[^\s"<>]*)?', re.I)
+
+
+def workday_activation(text, hosts):
+    """The account-activation link in a Workday email, when it is for one of `hosts` (sites where
+    APEX made an account and waits on it): (url, host), else ('', ''). No other link is ever taken."""
+    for m in _WD_ACTIVATE.finditer(text or ''):
+        if m.group(1).lower() in hosts:
+            return m.group(0), m.group(1).lower()
+    return '', ''
+
+
+def open_link(url, timeout=90):
+    """Open a link in the APEX window and close it again. -> ({'url': where it ended, 'ok'}, error).
+    ok: Workday took the activation and sent the page on to its sign-in."""
+    def fn(ctx):
+        page = ctx.new_page()
+        try:
+            page.goto(url, wait_until='domcontentloaded', timeout=45000)
+            page.wait_for_timeout(4000)
+            return {'url': page.url, 'ok': '/login/ok' in page.url or '/login?' in page.url and 'activate' not in page.url}
+        finally:
+            page.close()
+    return run(fn, timeout=timeout)
+
+
 def enter_code(url, code, shot_path=''):
     """Type the emailed security code into the application APEX left open and submit it again.
     Returns (result, error) like submit_open; 'gone' when the tab is no longer open, 'invalid'

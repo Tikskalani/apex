@@ -1,4 +1,4 @@
-"""Agency-grade controls: the audit record of what was sent, review before submit, the quality bar,
+﻿"""Agency-grade controls: the audit record of what was sent, review before submit, the quality bar,
 the activity log and the client report."""
 import json
 import sys
@@ -171,7 +171,7 @@ def test_activity_log_and_client_report(server, db, monkeypatch):
         server.client_report_data(pid='nope')
 
 
-# ── running unattended: keys from the page, secrets at rest, status, dead jobs, freshness ──
+# â”€â”€ running unattended: keys from the page, secrets at rest, status, dead jobs, freshness â”€â”€
 
 def test_passwords_are_encrypted_at_rest_and_read_back(server, db):
     import sqlite3
@@ -259,7 +259,7 @@ def test_fresh_postings_rank_higher_and_old_ones_lower(server):
     assert (f(0), f(2), f(5), f(14), f(30)) == (6, 6, 3, 0, -6) and server.freshness('', today.isoformat()) == 0
 
 
-# ── the lean tier: one-time parts, then no model call per job ─────────────────
+# â”€â”€ the lean tier: one-time parts, then no model call per job â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 LEAN_RESUME = """Jo Rivera
 jo@example.com | 555-0100
 
@@ -346,7 +346,7 @@ def test_lean_parts_are_built_once_even_when_the_parse_fails_and_per_profile(ser
         server._base_lock('', b['id']).release()
 
 
-# ── fit by role, replies from the mailbox ─────────────────────────────────────
+# â”€â”€ fit by role, replies from the mailbox â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def test_roles_outside_the_targets_lose_fit(server):
     targets = ['AI Engineer', 'Forward Deployed Engineer', 'ML Engineer']
@@ -382,7 +382,7 @@ def test_reading_replies_updates_the_tracker_once(server, db):
         {'from': 'news@jobboard.com', 'subject': '10 new jobs for you', 'date': 'Tue, 8 Dec', 'body': 'Acme Robotics is hiring. Interview tips inside.'},
     ]
     r = server.read_replies(fetch=lambda: mails)
-    assert r == {'read': 3, 'rejected': 1, 'interview': 1, 'confirmed': 1, 'mailbox': True}
+    assert r == {'read': 3, 'rejected': 1, 'interview': 1, 'confirmed': 1, 'verified': 0, 'mailbox': True}
     a = st.get_application(acme['id'])
     assert a['status'] == 'rejected' and a['last_reply_on'] == st._today() and 'Rejection by email' in a['notes']
     g = st.get_application(globex['id'])
@@ -391,7 +391,7 @@ def test_reading_replies_updates_the_tracker_once(server, db):
     filed = next(a for a in st.list_applications() if a['company'] == 'Initech')
     assert 'Confirmation by email' in filed['notes'] and not filed['last_reply_on'], 'a confirmation is proof, not a reply'
     assert server.read_replies(fetch=lambda: mails)['read'] == 0, 'each message is handled once'
-    assert server.read_replies() == {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': False}, 'no mailbox: nothing is read'
+    assert server.read_replies() == {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'verified': 0, 'mailbox': False}, 'no mailbox: nothing is read'
 
 
 def test_a_form_at_the_code_step_is_never_sent_twice_blind(server, db, monkeypatch):
@@ -468,3 +468,77 @@ def test_a_workday_link_is_read_from_its_public_posting(server, monkeypatch):
     monkeypatch.setattr(server, 'http_get', lambda url, **k: '{}')
     with pytest.raises(server.store.StoreError, match='no longer lists'):
         server.fetch_posting('https://acme.wd5.myworkdayjobs.com/Careers/job/x/Gone_JR2')
+
+
+def test_workday_sites_are_searched_and_read(server, monkeypatch):
+    from datetime import date
+    calls = []
+
+    def fake(url, headers=None, timeout=0, max_bytes=0, data=None):
+        calls.append((url, data))
+        if url.endswith('/jobs'):
+            if 'acme' not in url:
+                return None                               # a site that refuses: nothing from it, no error
+            return server.json.dumps({'jobPostings': [
+                {'title': 'Senior AI Engineer', 'externalPath': '/job/US-TX-Houston/Senior-AI-Engineer_R1', 'postedOn': 'Posted 3 Days Ago'},
+                {'title': 'Payroll Specialist', 'externalPath': '/job/x/Payroll_R2', 'postedOn': 'Posted Today'}]})
+        return server.json.dumps({'jobPostingInfo': {'title': 'Senior AI Engineer', 'location': 'US, TX, Houston',
+                                                     'additionalLocations': ['US, CA, Santa Clara'], 'startDate': '2026-12-08',
+                                                     'jobDescription': '<p>Build agents &amp; evals.</p>',
+                                                     'externalUrl': 'https://acme.wd5.myworkdayjobs.com/Careers/job/US-TX-Houston/Senior-AI-Engineer_R1'}})
+    monkeypatch.setattr(server, 'http_get', fake)
+    monkeypatch.setattr(server, 'WORKDAY_SITES', [('acme', 'wd5', 'Careers', 'Acme'), ('other', 'wd1', 'Ext', 'Other')])
+    monkeypatch.setattr(server, 'WORKDAY_PAUSE', 0)
+    monkeypatch.setattr(server.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(server, '_WD_CACHE', {})
+    monkeypatch.setattr(server, 'FIXTURE_JOBS', '')
+    jobs = server.workday_board_jobs('AI Engineer')
+    assert [(j['title'], j['company'], j['source']) for j in jobs] == [('Senior AI Engineer', 'Acme', 'Workday')]
+    j = jobs[0]
+    assert j['location'] == 'US, TX, Houston; US, CA, Santa Clara' and j['posted'] == '2026-12-08' and j['text'] == 'Build agents & evals.'
+    assert j['url'].startswith('https://acme.wd5.myworkdayjobs.com/Careers/job/')
+    assert calls[0][1]['searchText'] == 'AI Engineer', 'the search is a POST with the query'
+    assert not any('Payroll' in u for u, _ in calls), 'a title that does not match is never read'
+    n = len(calls)
+    assert server.workday_board_jobs('AI Engineer') == jobs and len(calls) == n, 'cached'
+    started = []
+    monkeypatch.setattr(server.threading, 'Thread', lambda target, daemon: type('T', (), {'start': lambda self: started.append(1)})())
+    assert server.workday_board_jobs('ML Engineer', wait=False) == [] and started == [1], 'a search never waits: the pass runs behind it'
+    assert server.workday_board_jobs('ML Engineer', wait=False) == [] and started == [1], 'and is started once'
+    assert server._wd_posted('Posted Yesterday', date(2026, 12, 11)) == '2026-12-10'
+    assert server._wd_posted('Posted 30+ Days Ago', date(2026, 12, 11)) == ''
+    assert server.foreign_remote('PRC, Shanghai') and server.foreign_remote('Costa Rica, San Jose') and not server.foreign_remote('US, CA, San Jose')
+
+
+def test_a_new_workday_account_is_verified_from_the_mailbox(server, db, monkeypatch):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    wait = {'status': 'needs_you', 'missing': ['x'], 'url_final': 'https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/x/apply',
+            'detail': 'acme.wd5.myworkdayjobs.com emailed you a link to verify the new account: open it, then press Apply again'}
+    qid = _ready_item(st, pid, 'Acme', 80, attempt=wait)
+    other = _ready_item(st, pid, 'Globex', 80, attempt=dict(wait, url_final='https://globex.wd1.myworkdayjobs.com/x', detail='needs your answer'))
+    opened = []
+    monkeypatch.setattr(server.apex_apply, 'open_link', lambda url, timeout=90: opened.append(url) or ({'url': 'https://acme.wd5.myworkdayjobs.com/Careers/login/ok', 'ok': True}, ''))
+    link = 'https://acme.wd5.myworkdayjobs.com/Careers/activate/abc123XYZ/?redirect=%2Fjob'
+    mails = [{'from': 'acme@otp.workday.com', 'subject': 'Verify your candidate account', 'date': 'd1',
+              'body': f'Click http://evil.example/activate/abc123 or this link {link} The link will expire after 24 hours.'},
+             {'from': 'globex@otp.workday.com', 'subject': 'Verify your candidate account', 'date': 'd2',
+              'body': 'https://globex.wd1.myworkdayjobs.com/Ext/activate/zzz999/'}]
+    r = server.read_replies(fetch=lambda: mails)
+    assert opened == [link], 'only the activation link of a site APEX waits on, nothing else in the mail'
+    assert r['verified'] == 1 and 'attempt' not in st.get_queue_item(qid)['kit'], 'lined up to apply again'
+    assert st.get_queue_item(other)['kit']['attempt']['detail'] == 'needs your answer'
+    assert server.read_replies(fetch=lambda: mails)['verified'] == 0 and len(opened) == 1, 'opened once'
+
+
+def test_a_page_that_moved_mid_read_is_tried_again(server, db):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
+    moved = _ready_item(st, pid, 'Acme', 80, attempt={'status': 'error', 'missing': [],
+                        'detail': 'Error: Locator.count: Execution context was destroyed, most likely because of a navigation'})
+    broken = _ready_item(st, pid, 'Globex', 80, attempt={'status': 'error', 'missing': [], 'detail': 'KeyError: name'})
+    for q in (moved, broken):
+        k = st.get_queue_item(q)['kit']
+        st.update_queue_item(q, kit=dict(k, requeued=server.APPLY_REV))     # this release already tried each once
+    server.requeue_stalled(pid)
+    assert 'attempt' not in st.get_queue_item(moved)['kit'] and st.get_queue_item(broken)['kit']['attempt']['status'] == 'error'

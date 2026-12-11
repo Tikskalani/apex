@@ -353,15 +353,18 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 MAX_FETCH_BYTES = 12_000_000
 
 
-def http_get(url, headers=None, timeout=FETCH_TIMEOUT, max_bytes=MAX_FETCH_BYTES):
-    """GET a URL as text, or None on any failure (sources never raise).
-    A response larger than max_bytes is treated as a failure rather than
-    silently truncated into unparseable JSON."""
+def http_get(url, headers=None, timeout=FETCH_TIMEOUT, max_bytes=MAX_FETCH_BYTES, data=None):
+    """GET a URL as text (POST the JSON `data` when given), or None on any failure (sources never
+    raise). A response larger than max_bytes is treated as a failure rather than silently
+    truncated into unparseable JSON."""
     h = {'User-Agent': UA, 'Accept': '*/*', 'Accept-Encoding': 'gzip', 'Connection': 'close'}
+    if data is not None:
+        h['Content-Type'] = 'application/json'
     if headers: h.update(headers)
     try:
         cancel_check()
-        with urlopen(Request(url, headers=h), timeout=timeout) as r:
+        body = json.dumps(data).encode() if data is not None else None
+        with urlopen(Request(url, headers=h, data=body, method='POST' if body is not None else 'GET'), timeout=timeout) as r:
             raw = r.read(max_bytes + 1)
             gz = (r.headers.get('Content-Encoding') or '').lower() == 'gzip'
         if gz:
@@ -1166,6 +1169,127 @@ def company_board_jobs(query):
     return jobs
 
 
+# ── WORKDAY career sites (public search JSON, no key) ────────────────────────
+# Large employers post only here. Each site answered a search when checked (2026-12-11). Workday
+# limits a caller across all its sites (after ~40 quick calls it answers 429), so every call goes
+# through one gate, WORKDAY_PAUSE apart; a refused search waits and is tried once more, and a site
+# that still refuses contributes nothing for that pass.
+WORKDAY_SITES = [('nvidia', 'wd5', 'NVIDIAExternalCareerSite', 'NVIDIA'), ('salesforce', 'wd12', 'External_Career_Site', 'Salesforce'),
+                 ('adobe', 'wd5', 'external_experienced', 'Adobe'), ('workday', 'wd5', 'Workday', 'Workday'),
+                 ('intel', 'wd1', 'External', 'Intel'), ('paypal', 'wd1', 'jobs', 'PayPal'),
+                 ('crowdstrike', 'wd5', 'crowdstrikecareers', 'CrowdStrike'), ('hpe', 'wd5', 'Jobsathpe', 'Hewlett Packard Enterprise'),
+                 ('mastercard', 'wd1', 'CorporateCareers', 'Mastercard'), ('target', 'wd5', 'targetcareers', 'Target'),
+                 ('att', 'wd1', 'ATTGeneral', 'AT&T'), ('boeing', 'wd1', 'EXTERNAL_CAREERS', 'Boeing'),
+                 ('hp', 'wd5', 'ExternalCareerSite', 'HP'), ('motorolasolutions', 'wd5', 'Careers', 'Motorola Solutions'),
+                 ('zoom', 'wd5', 'Zoom', 'Zoom'), ('bakerhughes', 'wd5', 'BakerHughes', 'Baker Hughes'),
+                 ('chevron', 'wd5', 'jobs', 'Chevron'), ('nike', 'wd1', 'nke', 'Nike'), ('usaa', 'wd1', 'USAAJOBSWD', 'USAA'),
+                 ('humana', 'wd5', 'Humana_External_Career_Site', 'Humana')]
+WORKDAY_PAUSE = 1.0            # seconds between any two Workday calls
+WORKDAY_PER_SITE = 4           # matching postings read per site
+_WD_CACHE, _WD_LOCK, _WD_GATE = {}, threading.Lock(), threading.Lock()
+_WD_LAST = [0.0]
+
+
+def _wd_call(url, data=None):
+    """One Workday call through the gate: never two closer than WORKDAY_PAUSE, whoever asks."""
+    with _WD_GATE:
+        wait = _WD_LAST[0] + WORKDAY_PAUSE - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            return http_get(url, headers={'Accept': 'application/json'}, timeout=12, data=data)
+        finally:
+            _WD_LAST[0] = time.time()
+
+
+def _wd_posted(text, today=None):
+    """"Posted Today" / "Posted Yesterday" / "Posted 15 Days Ago" -> ISO date ('' for "30+ Days")."""
+    from datetime import date, timedelta
+    t, today = str(text or '').lower(), today or date.today()
+    if 'today' in t:
+        return today.isoformat()
+    if 'yesterday' in t:
+        return (today - timedelta(days=1)).isoformat()
+    m = re.search(r'(\d+)\s+days?\s+ago', t)
+    return (today - timedelta(days=int(m.group(1)))).isoformat() if m and '+' not in t else ''
+
+
+def _workday_site(site, query):
+    tenant, wd, path, name = site
+    base = f'https://{tenant}.{wd}.myworkdayjobs.com'
+    search = {'searchText': query, 'limit': 20, 'offset': 0, 'appliedFacets': {}}
+    raw = _wd_call(f'{base}/wday/cxs/{tenant}/{path}/jobs', search)
+    if raw is None:                                      # refused (most often 429): once more after a rest
+        time.sleep(WORKDAY_PAUSE * 6)
+        raw = _wd_call(f'{base}/wday/cxs/{tenant}/{path}/jobs', search)
+    try:
+        hits = (json.loads(raw).get('jobPostings') or []) if raw else []
+    except ValueError:
+        hits = []
+    out = []
+    for h in [h for h in hits if isinstance(h, dict) and h.get('externalPath') and title_matches(h.get('title') or '', query)][:WORKDAY_PER_SITE]:
+        d = _wd_call(f'{base}/wday/cxs/{tenant}/{path}{h["externalPath"]}')
+        try:
+            info = (json.loads(d).get('jobPostingInfo') or {}) if d else {}
+        except ValueError:
+            info = {}
+        if not info.get('title'):
+            continue
+        where = '; '.join(filter(None, [info.get('location') or h.get('locationsText') or ''] + list(info.get('additionalLocations') or [])))
+        text = clean(html_lib.unescape(info.get('jobDescription') or ''))
+        posted = str(info.get('startDate') or '')[:10] or _wd_posted(h.get('postedOn'))
+        out.append({'title': info['title'], 'company': name, 'location': where, 'url': info.get('externalUrl') or f'{base}/{path}{h["externalPath"]}',
+                    'source': 'Workday', 'posted': posted, 'snippet': text[:240], 'salary': '', 'text': text[:6000],
+                    'fresh': _fresh(posted)})
+    return out
+
+
+_WD_WARMING = set()
+
+
+def workday_board_jobs(query, wait=True):
+    """Postings whose title matches `query` on the Workday sites, cached for 6 hours per query.
+    A pass takes about two minutes (Workday is paced), longer than a search may wait: with
+    wait=False an empty cache returns [] at once and is filled in the background. The job agent's
+    scan fills it first (wait=True), so the daily scan always sees Workday."""
+    if FIXTURE_JOBS:
+        return []
+    key = _norm(canon_title(query))
+    with _WD_LOCK:
+        hit = _WD_CACHE.get(key)
+        if hit and time.time() - hit[0] < 6 * 3600:
+            return [dict(j) for j in hit[1]]
+        if not wait:
+            if key not in _WD_WARMING:
+                _WD_WARMING.add(key)
+                threading.Thread(target=lambda: _safe(lambda: workday_board_jobs(query)), daemon=True).start()
+            return []
+    try:
+        return _workday_pass(query, key)
+    finally:
+        with _WD_LOCK:
+            _WD_WARMING.discard(key)
+
+
+def _workday_pass(query, key):
+    jobs = []
+    for site in WORKDAY_SITES:                           # one at a time: the gate paces every call anyway
+        jobs += _safe(lambda: _workday_site(site, query)) or []
+    with _WD_LOCK:                                       # an empty pass is cached too: no site is asked again for 6 hours
+        _WD_CACHE[key] = (time.time(), [dict(j) for j in jobs])
+    print(f'  [workday] {len(jobs)} postings for "{query}" on {len(WORKDAY_SITES)} sites', flush=True)
+    return jobs
+
+
+def _safe(fn):
+    try:
+        return fn()
+    except Cancelled:
+        raise
+    except Exception:
+        return []
+
+
 def src_company_boards(q):
     """Market scan source: full postings from the company boards."""
     return [f"{j['title']} {j['company']} {j['text']}"[:1200] for j in company_board_jobs(q) if j['text']][:40]
@@ -1698,6 +1822,7 @@ def fetch_structured_jobs(query, limit=50, location='', full=False):
              ('TheMuse', lambda: src_themuse_local(query, location)),
              ('USAJobs', lambda: src_usajobs_local(query, location)),
              ('Company boards', lambda: company_board_jobs(query)),
+             ('Workday', lambda: workday_board_jobs(query, wait=False)),
              ('HN Hiring', lambda: src_hn_who_is_hiring(query))]
     counts = {}
     def pull(item):
@@ -4419,7 +4544,8 @@ _ABROAD = re.compile(
     r'|bengaluru|pakistan|philippines|singapore|japan|australia|new\s+zealand|\bapac\b|israel|nigeria|kenya|south\s+africa'
     r'|egypt|turkey|vietnam|indonesia|china|korea|taiwan|uae|dubai|sweden|norway|denmark|finland|switzerland|austria'
     r'|belgium|czech|hungary|greece|bulgaria|serbia|croatia|estonia|lithuania|latvia|thailand|malaysia|stockholm|berlin'
-    r'|amsterdam|dublin|paris|madrid|toronto|vancouver|sydney|melbourne|tel\s+aviv', re.I)
+    r'|amsterdam|dublin|paris|madrid|toronto|vancouver|sydney|melbourne|tel\s+aviv|costa\s+rica|\bprc\b|bucharest|noida'
+    r'|hyderabad|pune|chennai|guadalajara|yokneam|milan|munich|warsaw|krakow|gdansk|leixlip|penang|shenzhen|shanghai|beijing', re.I)
 _US_NAMED = re.compile(r'united\s+states|\busa?\b|u\.s\.|americas|north\s+america', re.I)
 
 
@@ -4492,6 +4618,8 @@ def agent_scan(pid, owner=''):
         today = _local_today()
         evidence = prof['base_resume'] + '\n' + vault_text()
         snap = {'postings': 0, 'terms': {}, 'families': {}}
+        for t in prof['targets']:                         # Workday is slow and paced: fill its cache before searching
+            _safe(lambda: workday_board_jobs(t))
         per_target = {t: _agent_jobs(t, prof) for t in prof['targets']}
         sightings = store.note_sightings([{'job_key': store.job_key(j.get('company'), j.get('title'), j.get('url')),
                                            'posted': j.get('posted')} for jobs in per_target.values() for j in jobs],
@@ -5279,19 +5407,35 @@ def read_replies(owner='', fetch=None, days=3):
     import hashlib
     smtp = _load_smtp_config()
     if fetch is None and not (smtp['user'] and smtp['pass']):
-        return {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': False}
+        return {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'verified': 0, 'mailbox': False}
     fetch = fetch or (lambda: fetch_recent_emails(smtp['user'], smtp['pass'], host=smtp.get('imap') or 'imap.gmail.com', days=days, limit=80))
-    out = {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'mailbox': True}
+    out = {'read': 0, 'rejected': 0, 'interview': 0, 'confirmed': 0, 'verified': 0, 'mailbox': True}
     apps = [a for a in store.list_applications(owner=owner) if a['status'] in ('applied', 'interview')]
     waiting = []                                         # forms APEX submitted without seeing them accepted
+    unverified = {}                                      # host -> jobs waiting on a new account's emailed link
     for prof in store.list_profiles(owner=owner):
         for i in store.list_queue(prof['id'], owner=owner, statuses=('ready',)):
-            if ((i.get('kit') or {}).get('attempt') or {}).get('status') in ('unconfirmed', 'code'):
+            att = (i.get('kit') or {}).get('attempt') or {}
+            if att.get('status') in ('unconfirmed', 'code'):
                 waiting.append(i)
+            elif att.get('status') == 'needs_you' and 'verify the new account' in (att.get('detail') or ''):
+                unverified.setdefault(apex_apply.host_of(att.get('url_final') or i.get('url') or ''), []).append(i)
     me = (smtp.get('user') or '').lower()
     for e in fetch():
         sender, subject = e.get('from') or '', e.get('subject') or ''
         if me and me in sender.lower():
+            continue
+        link, host = apex_apply.workday_activation(e.get('body'), set(unverified)) if unverified else ('', '')
+        if link:                                         # an account APEX made: verify it, apply again
+            res, err = apex_apply.open_link(link)
+            if res and res.get('ok'):
+                for i in unverified.pop(host):
+                    kit = {k: v for k, v in (i.get('kit') or {}).items() if k != 'attempt'}
+                    store.update_queue_item(i['id'], owner=owner, kit=kit)
+                    out['verified'] += 1
+                print(f'  [replies] verified the new account on {host}', flush=True)
+            else:
+                print(f'  [replies] could not verify the account on {host}: {err or (res or {}).get("url", "")[:80]}', flush=True)
             continue
         kind = classify_reply(subject, e.get('body'))
         if not kind:
@@ -5661,6 +5805,9 @@ def _minutes_since(iso):
         return 0
 
 
+_TRANSIENT = re.compile(r'execution context was destroyed|target (?:page, context or browser )?(?:has been )?closed|net::err_|timeout \d+ ?ms exceeded', re.I)
+
+
 def requeue_stalled(pid, owner='', force=False):
     """Clear the attempt of prepared jobs that can go now, so the agent applies again:
     - questions the person has since answered (any time, up to 4 tries);
@@ -5702,8 +5849,8 @@ def requeue_stalled(pid, owner='', force=False):
             go = resend(i) and 'greenhouse.io' in (att.get('url_final') or '')
         elif st == 'code':
             go = resend(i)
-        elif st == 'error':
-            go = first or force
+        elif st == 'error':                              # a page that moved while it was read is worth another go
+            go = first or force or bool(_TRANSIENT.search(text))
         else:
             go = False
         if go:
