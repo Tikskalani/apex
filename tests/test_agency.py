@@ -520,18 +520,27 @@ def test_a_new_workday_account_is_verified_from_the_mailbox(server, db, monkeypa
     opened = []
     monkeypatch.setattr(server.apex_apply, 'open_link', lambda url, timeout=90: opened.append(url) or ({'url': 'https://acme.wd5.myworkdayjobs.com/Careers/login/ok', 'ok': True}, ''))
     link = 'https://acme.wd5.myworkdayjobs.com/Careers/activate/abc123XYZ/?redirect=%2Fjob'
-    mails = [{'from': 'acme@otp.workday.com', 'subject': 'Verify your candidate account', 'date': 'd1',
+    mails = [{'from': 'Acme <acme@otp.workday.com>', 'subject': 'Verify your candidate account', 'date': 'd0',
+              'body': 'https://acme.wd5.myworkdayjobs.com/Careers/activate/abc123XYZ/?redirect=https://evil.example'},
+             {'from': 'hr@acme-careers.example', 'subject': 'Verify your candidate account', 'date': 'd3',
+              'body': 'https://acme.wd5.myworkdayjobs.com/Careers/activate/forged1/'},
+             {'from': 'acme@otp.workday.com', 'subject': 'Verify your candidate account', 'date': 'd1',
               'body': f'Click http://evil.example/activate/abc123 or this link {link} The link will expire after 24 hours.'},
              {'from': 'globex@otp.workday.com', 'subject': 'Verify your candidate account', 'date': 'd2',
               'body': 'https://globex.wd1.myworkdayjobs.com/Ext/activate/zzz999/'}]
     r = server.read_replies(fetch=lambda: mails)
-    assert opened == [link], 'only the activation link of a site APEX waits on, nothing else in the mail'
+    assert opened == ['https://acme.wd5.myworkdayjobs.com/Careers/activate/abc123XYZ/'], 'a redirect off the site is dropped'
+    opened.clear()
+    for i in (qid,):
+        st.update_queue_item(i, kit=dict(st.get_queue_item(i)['kit'], attempt=wait))
+    r = server.read_replies(fetch=lambda: mails[1:])
+    assert opened == [link], 'only the activation link from Workday, for a site APEX waits on; a lookalike sender is ignored'
     assert r['verified'] == 1 and 'attempt' not in st.get_queue_item(qid)['kit'], 'lined up to apply again'
     assert st.get_queue_item(other)['kit']['attempt']['detail'] == 'needs your answer'
     assert server.read_replies(fetch=lambda: mails)['verified'] == 0 and len(opened) == 1, 'opened once'
 
 
-def test_a_page_that_moved_mid_read_is_tried_again(server, db):
+def test_a_page_that_moved_mid_read_waits_like_a_possibly_sent_form(server, db):
     st = db
     pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200, 'auto_submit': True})['id']
     moved = _ready_item(st, pid, 'Acme', 80, attempt={'status': 'error', 'missing': [],
@@ -541,4 +550,7 @@ def test_a_page_that_moved_mid_read_is_tried_again(server, db):
         k = st.get_queue_item(q)['kit']
         st.update_queue_item(q, kit=dict(k, requeued=server.APPLY_REV))     # this release already tried each once
     server.requeue_stalled(pid)
-    assert 'attempt' not in st.get_queue_item(moved)['kit'] and st.get_queue_item(broken)['kit']['attempt']['status'] == 'error'
+    assert st.get_queue_item(moved)['kit']['attempt']['status'] == 'error', 'no mailbox read: the move may have been the Submit'
+    server.requeue_stalled(pid, force=True)
+    assert 'attempt' not in st.get_queue_item(moved)['kit'], 'the person can send it again'
+    assert 'attempt' not in st.get_queue_item(broken)['kit'], 'force retries everything not waiting on a person'

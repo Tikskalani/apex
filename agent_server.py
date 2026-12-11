@@ -5425,7 +5425,7 @@ def read_replies(owner='', fetch=None, days=3):
         sender, subject = e.get('from') or '', e.get('subject') or ''
         if me and me in sender.lower():
             continue
-        link, host = apex_apply.workday_activation(e.get('body'), set(unverified)) if unverified else ('', '')
+        link, host = apex_apply.workday_activation(e.get('body'), set(unverified), sender) if unverified else ('', '')
         if link:                                         # an account APEX made: verify it, apply again
             res, err = apex_apply.open_link(link)
             if res and res.get('ok'):
@@ -5849,8 +5849,8 @@ def requeue_stalled(pid, owner='', force=False):
             go = resend(i) and 'greenhouse.io' in (att.get('url_final') or '')
         elif st == 'code':
             go = resend(i)
-        elif st == 'error':                              # a page that moved while it was read is worth another go
-            go = first or force or bool(_TRANSIENT.search(text))
+        elif st == 'error':                              # a page that moved while it was read: the move may have been
+            go = first or force or (bool(_TRANSIENT.search(text)) and resend(i))   # the Submit, so it waits like a possibly-sent form
         else:
             go = False
         if go:

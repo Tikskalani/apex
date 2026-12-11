@@ -1766,15 +1766,24 @@ def _open_tab(ctx, url):
     return same[0] if len(same) == 1 else None
 
 
-_WD_ACTIVATE = re.compile(r'https://([a-z0-9-]+\.wd\d+\.myworkdayjobs\.com)/[^\s"<>]*?/activate/[A-Za-z0-9]+/?(?:\?[^\s"<>]*)?', re.I)
+_WD_ACTIVATE = re.compile(r'https://([a-z0-9-]+\.wd\d+\.myworkdayjobs\.com)(/[A-Za-z0-9_-]+(?:/[a-z]{2}-[A-Z]{2})?/activate/[A-Za-z0-9]+/?)'
+                          r'(?:\?redirect=([^\s"<>&]*))?(?=[\s"<>]|$)', re.I)
+_WD_SENDER = re.compile(r'@(?:[a-z0-9-]+\.)*(?:workday\.com|myworkday\.com)>?\s*$', re.I)
 
 
-def workday_activation(text, hosts):
-    """The account-activation link in a Workday email, when it is for one of `hosts` (sites where
-    APEX made an account and waits on it): (url, host), else ('', ''). No other link is ever taken."""
+def workday_activation(text, hosts, sender=''):
+    """The account-activation link in a Workday email, when the mail comes from Workday and the link
+    is for one of `hosts` (sites where APEX made an account and waits on it): (url, host), else
+    ('', ''). Only Workday's own path and its `redirect` parameter are kept; no other link is taken."""
+    if not _WD_SENDER.search(str(sender or '').strip()):
+        return '', ''
     for m in _WD_ACTIVATE.finditer(text or ''):
-        if m.group(1).lower() in hosts:
-            return m.group(0), m.group(1).lower()
+        host = m.group(1).lower()
+        if host in hosts:
+            redirect = m.group(3) or ''
+            if redirect and not re.fullmatch(r'%2F[A-Za-z0-9%._~-]*', redirect):      # a path on the same site only
+                redirect = ''
+            return f'https://{host}{m.group(2)}' + (f'?redirect={redirect}' if redirect else ''), host
     return '', ''
 
 
