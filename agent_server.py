@@ -1235,7 +1235,10 @@ def _workday_site(site, query):
             info = {}
         if not info.get('title'):
             continue
-        where = '; '.join(filter(None, [info.get('location') or h.get('locationsText') or ''] + list(info.get('additionalLocations') or [])))
+        places = [p for p in [info.get('location') or h.get('locationsText') or ''] + list(info.get('additionalLocations') or []) if p]
+        us = [p for p in places if re.search(r'\b(?:US|USA|United States)\b|,\s*[A-Z]{2}\b', p)]
+        shown = list(dict.fromkeys(places[:1] + us + places))[:3]   # a U.S. city first when there is one
+        where = '; '.join(shown) + (f' and {len(places) - len(shown)} more' if len(places) > len(shown) else '')
         text = clean(html_lib.unescape(info.get('jobDescription') or ''))
         posted = str(info.get('startDate') or '')[:10] or _wd_posted(h.get('postedOn'))
         out.append({'title': info['title'], 'company': name, 'location': where, 'url': info.get('externalUrl') or f'{base}/{path}{h["externalPath"]}',

@@ -862,6 +862,12 @@ def job_key(company, title, url=''):
     return f'{norm(company)}|{norm(title)}' if norm(company) else f'|{norm(title)}|{norm(url)}'
 
 
+def _clip(v, limit):
+    """Text a job board wrote, shortened to fit (with an ellipsis), never refused."""
+    s = '' if v is None else ' '.join(str(v).split())
+    return s if len(s) <= limit else s[:limit - 1].rstrip(' ;,') + '…'
+
+
 def add_queue_items(pid, items, *, owner='', day=None):
     """Propose jobs for a profile. A job already in the queue (any status) is not added again.
     items: dicts with title, company, location, url, source, salary, posted, posting, fit, reasons.
@@ -874,10 +880,10 @@ def add_queue_items(pid, items, *, owner='', day=None):
         for it in items:
             if n + added >= MAX_QUEUE_PER_PROFILE:
                 break
-            title = _text(it.get('title'), 'title', 300)
+            title = _clip(it.get('title'), 300)            # what job boards wrote: shortened, not refused
             if not title:
                 continue
-            company = _text(it.get('company'), 'company', 200)
+            company = _clip(it.get('company'), 200)
             url = str(it.get('url') or '')[:2000]
             url = url if url.lower().startswith(('http://', 'https://')) else ''
             try:
@@ -886,8 +892,8 @@ def add_queue_items(pid, items, *, owner='', day=None):
                     ' posted, posting, fit, reasons, status, scanned_on, created_at, updated_at)'
                     ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (uuid.uuid4().hex, owner, pid, job_key(company, title, url), title, company,
-                     _text(it.get('location'), 'location', 200), url, _text(it.get('source'), 'source', 60),
-                     _text(it.get('salary'), 'salary', 120), _text(it.get('posted'), 'posted', 40),
+                     _clip(it.get('location'), 200), url, _clip(it.get('source'), 60),
+                     _clip(it.get('salary'), 120), _clip(it.get('posted'), 40),
                      str(it.get('posting') or '')[:20_000], _int(it.get('fit'), 'fit', 0, 100, 0),
                      json.dumps(it.get('reasons') or {}, ensure_ascii=False)[:4000], 'proposed', day, now, now))
                 added += 1

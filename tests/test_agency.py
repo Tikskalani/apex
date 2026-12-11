@@ -554,3 +554,14 @@ def test_a_page_that_moved_mid_read_waits_like_a_possibly_sent_form(server, db):
     server.requeue_stalled(pid, force=True)
     assert 'attempt' not in st.get_queue_item(moved)['kit'], 'the person can send it again'
     assert 'attempt' not in st.get_queue_item(broken)['kit'], 'force retries everything not waiting on a person'
+
+
+def test_a_long_scraped_field_is_shortened_not_a_failed_scan(server, db):
+    st = db
+    pid = st.save_profile({'name': 'Me', 'targets': 'AI Engineer', 'base_resume': 'x' * 200})['id']
+    far = '; '.join(f'City {i}, Country' for i in range(40))
+    n = st.add_queue_items(pid, [{'title': 'AI Engineer', 'company': 'Acme', 'location': far, 'url': 'https://x.test/1', 'salary': '$' * 300},
+                                 {'title': 'ML Engineer', 'company': 'Acme', 'location': 'Austin, TX', 'url': 'https://x.test/2'}])
+    assert n == 2, '2026-12-11: one Workday posting open in 30 cities failed the whole scan'
+    loc = next(i for i in st.list_queue(pid) if i['title'] == 'AI Engineer')['location']
+    assert len(loc) == 200 and loc.endswith('…')
